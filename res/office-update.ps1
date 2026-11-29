@@ -364,26 +364,32 @@ function Send-UpdateAction([string]$Action, $Report, [string]$Code = '') {
 function Stop-UpdateProcesses {
     Stop-Service -Name $script:ServiceName -ErrorAction Stop
     (Get-Service -Name $script:ServiceName).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
-    # Identify each core process by PID + creation time. Stopping the service
-    # already tears down its --server/--tray children, so a target may be
-    # exiting (or gone) by the time it is stopped: force-stop without failing
-    # on that, then poll until that exact process is gone. Polling needs no
-    # process handle, unlike Wait-Process, which returns at once on an exiting
-    # process and made a successful stop look like process_did_not_stop.
-    $targets=@(Get-CimInstance Win32_Process -Filter "Name='$([IO.Path]::GetFileName($script:CorePath))'" | ForEach-Object {
-        if (!$_.ExecutablePath) { throw 'process_visibility_incomplete' }
-        if ($_.ExecutablePath -ieq $script:CorePath) { [pscustomobject]@{Id=$_.ProcessId;Created=$_.CreationDate} }
-    })
-    # SYSTEM worker is non-interactive: without -Force, stopping a process
-    # owned by the signed-in user (tray/main window) needs a confirmation
-    # prompt that cannot be shown, and the process keeps running.
-    foreach ($target in $targets) { Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue }
+    # CIM can omit ExecutablePath while a service child is exiting. Allow it
+    # to disappear within the existing stop budget. An unresolved name still
+    # blocks replacement and is never sufficient to stop a process.
+    $filter="Name='$([IO.Path]::GetFileName($script:CorePath))'"
     $deadline=[DateTime]::UtcNow.AddSeconds(30)
     do {
-        $alive=@($targets | Where-Object { $current=Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)"; $current -and $current.CreationDate -eq $_.Created })
-        if (!$alive.Count) { return }
+        $pending=$false
+        $incomplete=$false
+        foreach ($target in @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction Stop)) {
+            if ($target.ExecutablePath -and $target.ExecutablePath -ine $script:CorePath) { continue }
+            $pending=$true
+            $current=Get-CimInstance Win32_Process -Filter "ProcessId=$($target.ProcessId)" -ErrorAction Stop
+            if (!$current) { continue }
+            if ($target.CreationDate -and $current.CreationDate -and $current.CreationDate -ne $target.CreationDate) { continue }
+            if ($current.ExecutablePath -and $current.ExecutablePath -ine $script:CorePath) { continue }
+            if (!$target.CreationDate -or !$current.CreationDate -or !$current.ExecutablePath) {
+                $incomplete=$true
+                continue
+            }
+            # The SYSTEM worker must stop signed-in users' processes without a prompt.
+            Stop-Process -Id $current.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        if (!$pending) { return }
         Start-Sleep -Milliseconds 250
     } while ([DateTime]::UtcNow -lt $deadline)
+    if ($incomplete) { throw 'process_visibility_incomplete' }
     throw 'process_did_not_stop'
 }
 

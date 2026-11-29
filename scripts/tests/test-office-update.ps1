@@ -91,6 +91,56 @@ try {
       $script:journal=$null
     }
   }
+  & {
+    $script:CorePath='C:\Fixture\Exantas Support.exe'
+    $script:ServiceName='Fixture service'
+    $state=@{ scans=0;stopped=@();reused=$false;hidden=$false }
+    $created=[DateTime]::UtcNow
+    function Stop-Service($Name) { Assert ($Name -ceq 'Fixture service') 'Wrong service' }
+    function Get-Service($Name) {
+      $service=[pscustomobject]@{}
+      $service | Add-Member -MemberType ScriptMethod -Name WaitForStatus -Value {param($status,$timeout) if ($status -ne 'Stopped'){throw 'Unexpected status'}}
+      return $service
+    }
+    function Get-CimInstance($ClassName,$Filter) {
+      Assert ($ClassName -ceq 'Win32_Process') 'Unexpected CIM class'
+      $target=[pscustomobject]@{ProcessId=42;CreationDate=$created;ExecutablePath=$null}
+      if ($Filter -ceq "Name='Exantas Support.exe'") {
+        $state.scans++
+        if ($state.scans -eq 1 -or $state.hidden) { return $target }
+        return
+      }
+      Assert ($Filter -ceq 'ProcessId=42') 'Unexpected process lookup'
+      if ($state.reused) {
+        $target.CreationDate=$created.AddSeconds(1)
+        $target.ExecutablePath=$script:CorePath
+      }
+      return $target
+    }
+    function Stop-Process($Id,[switch]$Force) { $state.stopped+= $Id }
+    function Start-Sleep($Milliseconds) {
+      Assert ($Milliseconds -eq 250) 'Expected a bounded poll interval'
+      if ($state.hidden) { throw 'fixture_poll_boundary' }
+    }
+    Check 'A terminating service child with an unreadable executable path can disappear' {
+      Stop-UpdateProcesses
+      Assert ($state.scans -eq 2 -and !$state.stopped.Count) 'Expected a retry without stopping an unidentified process'
+    }
+    Check 'PID reuse does not transfer permission to stop a process' {
+      $state.scans=0; $state.reused=$true
+      Stop-UpdateProcesses
+      Assert ($state.scans -eq 2 -and !$state.stopped.Count) 'A different creation time must prevent a stop'
+    }
+    Check 'A live unidentified process prevents replacement' {
+      $state.scans=0; $state.reused=$false; $state.hidden=$true
+      $thrown=$false
+      try {Stop-UpdateProcesses} catch {
+        Assert ($_.Exception.Message -ceq 'fixture_poll_boundary') 'Expected to wait for unverified process metadata'
+        $thrown=$true
+      }
+      Assert ($thrown -and !$state.stopped.Count) 'The worker allowed replacement or stopped an unidentified process'
+    }
+  }
   Check 'Installation ACL trusts exact Windows servicing SID and blocks other writers' {
     $fixture=Join-Path $scratch 'acl-installation'
     New-Item -ItemType Directory -Path $fixture | Out-Null
