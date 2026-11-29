@@ -35,17 +35,20 @@ class _InstallReadinessPanelState extends State<InstallReadinessPanel> {
   @override
   void didUpdateWidget(covariant InstallReadinessPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.target != widget.target) unawaited(_check());
+    if (oldWidget.target != widget.target) unawaited(_check(keepReport: false));
   }
 
   @override
   void dispose() { _generation++; _expiry?.cancel(); _refresh?.cancel(); super.dispose(); }
 
-  Future<void> _check() async {
+  Future<void> _check({bool keepReport = true}) async {
     final generation = ++_generation;
     _expiry?.cancel();
     _refresh?.cancel();
-    setState(() { _busy = true; _report = null; });
+    setState(() {
+      _busy = true;
+      if (!keepReport) _report = null;
+    });
     widget.onBusy?.call(true);
     widget.onReport?.call(null);
     try {
@@ -60,7 +63,10 @@ class _InstallReadinessPanelState extends State<InstallReadinessPanel> {
       });
     } catch (_) {
       if (!mounted || generation != _generation) return;
-      setState(() { _message = 'Ο έλεγχος δεν επιβεβαιώθηκε. Επαναλάβετε τον έλεγχο.'; });
+      setState(() {
+        _report = null;
+        _message = 'Ο έλεγχος δεν επιβεβαιώθηκε. Επαναλάβετε τον έλεγχο.';
+      });
     } finally {
       if (mounted && generation == _generation) {
         setState(() { _busy = false; });

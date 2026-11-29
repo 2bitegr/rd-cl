@@ -22,13 +22,15 @@ class PeerTabModel with ChangeNotifier {
   WeakReference<FFI> parent;
   int get currentTab => _currentTab;
   int _currentTab = 0; // index in tabNames
-  static const int maxTabCount = 5;
+  static const int customerBannerTab = 5;
+  static const int maxTabCount = customerBannerTab + 1;
   static const List<String> tabNames = [
     'Recent sessions',
     'Favorites',
     'Discovered',
     'Address book',
     'Accessible devices',
+    'CustomerBanner',
   ];
   static const List<IconData> icons = [
     Icons.access_time_filled,
@@ -36,6 +38,7 @@ class PeerTabModel with ChangeNotifier {
     Icons.explore,
     IconFont.addressBook,
     IconFont.deviceGroupFill,
+    Icons.campaign_outlined,
   ];
   List<bool> isEnabled = List.from([
     true,
@@ -43,6 +46,7 @@ class PeerTabModel with ChangeNotifier {
     !isWeb && bind.mainGetLocalOption(key: "disable-discovery-panel") != "Y",
     !(bind.isDisableAb() || bind.isDisableAccount()),
     !(bind.isDisableGroupPanel() || bind.isDisableAccount()),
+    isWindows,
   ]);
   final List<bool> _isVisible = List.filled(maxTabCount, true, growable: false);
   List<bool> get isVisibleEnabled => () {
@@ -73,9 +77,9 @@ class PeerTabModel with ChangeNotifier {
       final option = bind.getLocalFlutterOption(k: kOptionPeerTabVisible);
       if (option.isNotEmpty) {
         List<dynamic> decodeList = jsonDecode(option);
-        if (decodeList.length == _isVisible.length) {
-          for (int i = 0; i < _isVisible.length; i++) {
-            if (decodeList[i] is bool) {
+        if (decodeList.length == maxTabCount || decodeList.length == maxTabCount - 1) {
+          for (int i = 0; i < decodeList.length; i++) {
+            if (i != customerBannerTab && decodeList[i] is bool) {
               _isVisible[i] = decodeList[i];
             }
           }
@@ -89,7 +93,8 @@ class PeerTabModel with ChangeNotifier {
       final option = bind.getLocalFlutterOption(k: kOptionPeerTabOrder);
       if (option.isNotEmpty) {
         List<dynamic> decodeList = jsonDecode(option);
-        if (decodeList.length == maxTabCount) {
+        if (decodeList.length == maxTabCount - 1) decodeList.add(maxTabCount - 1);
+        if (decodeList.length == maxTabCount && decodeList.every((index) => index is int)) {
           var sortedList = decodeList.toList();
           sortedList.sort();
           bool valid = true;
@@ -126,7 +131,7 @@ class PeerTabModel with ChangeNotifier {
 
   String tabTooltip(int index) {
     if (index >= 0 && index < tabNames.length) {
-      return translate(tabNames[index]);
+      return index == customerBannerTab ? tabNames[index] : translate(tabNames[index]);
     }
     return index.toString();
   }
@@ -217,7 +222,7 @@ class PeerTabModel with ChangeNotifier {
   }
 
   setTabVisible(int index, bool visible) {
-    if (index >= 0 && index < maxTabCount) {
+    if (index >= 0 && index < maxTabCount && index != customerBannerTab) {
       if (_isVisible[index] != visible) {
         _isVisible[index] = visible;
         if (index == _currentTab && !visible) {

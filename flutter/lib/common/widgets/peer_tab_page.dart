@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
+import 'package:flutter_hbb/desktop/widgets/customer_banner.dart';
 import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
     as mod_menu;
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -66,6 +67,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       ),
       ({dynamic hint}) => gFFI.groupModel.pull(force: hint == null),
     ),
+    _TabEntry(const CustomerBannerPanel()),
   ];
   RelativeRect? mobileTabContextMenuPos;
 
@@ -121,10 +123,10 @@ class _PeerTabPageState extends State<PeerTabPage>
                     Expanded(
                         child: visibleContextMenuListener(
                             _createSwitchBar(context))),
-                    if (stateGlobal.isPortrait.isTrue)
-                      ..._portraitRightActions(context)
-                    else
-                      ..._landscapeRightActions(context)
+                    if (model.currentTab != PeerTabModel.customerBannerTab)
+                      ...(stateGlobal.isPortrait.isTrue
+                          ? _portraitRightActions(context)
+                          : _landscapeRightActions(context))
                   ],
                 )),
               ),
@@ -331,7 +333,7 @@ class _PeerTabPageState extends State<PeerTabPage>
     for (int i = 0; i < model.orders.length; i++) {
       int tabIndex = model.orders[i];
       if (tabIndex < 0 || tabIndex >= PeerTabModel.maxTabCount) continue;
-      if (!model.isEnabled[tabIndex]) continue;
+      if (!model.isEnabled[tabIndex] || tabIndex == PeerTabModel.customerBannerTab) continue;
       menu.add(MenuEntrySwitchSync(
           switchType: SwitchType.scheckbox,
           text: model.tabTooltip(tabIndex),

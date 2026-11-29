@@ -96,6 +96,32 @@ void main() {
     expect(calls.last.first, '--office-install-readiness');
     expect(find.text('Έτοιμος για αυτόματες ενημερώσεις'), findsOneWidget);
   });
+  testWidgets('automatic recheck keeps the previous result visible while work is pending', (tester) async {
+    final refresh = Completer<String>();
+    var checks = 0;
+    final client = InstallReadinessClient(runner: (_) async {
+      if (++checks == 1) return jsonEncode(evidence(service: 'service_stopped'));
+      return refresh.future;
+    });
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(
+      child: InstallReadinessPanel(target: 'installed', client: client, autoRefresh: true)))));
+    await tester.pumpAndSettle();
+    expect(find.text('Υπάρχουν τοπικά εμπόδια'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 5));
+    expect(checks, 2);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text('Υπάρχουν τοπικά εμπόδια'), findsOneWidget);
+    final repair = tester.widget<TextButton>(find.widgetWithText(TextButton, 'Εκκίνηση υπηρεσίας'));
+    expect(repair.onPressed, isNull);
+
+    refresh.complete(jsonEncode(evidence()));
+    await tester.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.text('Υπάρχουν τοπικά εμπόδια'), findsNothing);
+    expect(find.text('Έτοιμος για αυτόματες ενημερώσεις'), findsOneWidget);
+  });
+
   testWidgets('late results for a previous installation path cannot replace current evidence', (tester) async {
     final old = Completer<String>();
     final client = InstallReadinessClient(runner: (args) => args.last == 'old' ? old.future : Future.value(jsonEncode(evidence(service: 'service_stopped'))));
