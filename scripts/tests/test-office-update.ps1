@@ -11,6 +11,86 @@ function Assert($Value,[string]$Message){if(!$Value){throw $Message}}
 function Check([string]$Name,[scriptblock]$Body){& $Body;$passed.Add($Name)}
 function Reject([scriptblock]$Body){$failed=$false;try{& $Body}catch{$failed=$true};Assert $failed 'Expected rejection'}
 try {
+  & {
+    $script:CorePath='C:\Fixture\Exantas Support.exe'
+    $script:journalPath=Join-Path $scratch 'tray-journal.json'
+    $script:barrier=[Threading.EventWaitHandle]::new($false,'ManualReset')
+    $shell=[pscustomobject]@{SessionId=7;ExecutablePath=(Join-Path $env:windir 'explorer.exe')}
+    $tray=[pscustomobject]@{SessionId=7;ExecutablePath=$script:CorePath;CommandLine='"C:\Fixture\Exantas Support.exe" --tray'}
+    $desktops=@()
+    $trays=@()
+    $launches=[Collections.Generic.List[string]]::new()
+    $diagnostics=[Collections.Generic.List[string]]::new()
+    $failLaunch=$false
+    function Get-CimInstance($ClassName,$Filter) {
+      Assert ($ClassName -ceq 'Win32_Process') 'Unexpected CIM query'
+      if($Filter -ceq "Name='explorer.exe'"){return $desktops}
+      Assert ($Filter -ceq "Name='Exantas Support.exe'") 'Unexpected target'
+      return $trays
+    }
+    function Invoke-UpdateCore($Operation,$Arguments) {
+      Assert ($Operation -ceq '--office-update-restore-tray') 'Unexpected launch operation'
+      $launches.Add([string]$Arguments[0])
+      if($failLaunch){throw 'synthetic_session_transition'}
+    }
+    function Write-UpdateDiagnostic($Code){$diagnostics.Add($Code)}
+    function Retire-PreviousUpdateAttempt {}
+    function Initialize-IndependentRecovery([switch]$Promote) {}
+    try {
+      Check 'Successful update opens the tray when it was previously absent' {
+        $script:journal=@{phase='verifying';tray_was_running=$false;tray_sessions=@()}
+        $desktops=@($shell,$shell,[pscustomobject]@{SessionId=0;ExecutablePath=$shell.ExecutablePath})
+        Complete-UpdateJob 'complete'
+        Assert (($launches -join ',') -ceq '7') 'Expected one launch in the logged-in session'
+        Assert (!$script:journal['tray_started_after_update']) 'Launch request is not process confirmation'
+      }
+      Check 'No desktop defers startup through a journal reload until sign-in' {
+        $launches.Clear()
+        $script:journal=@{phase='complete';tray_was_running=$false;tray_sessions=@()}
+        $desktops=@()
+        Write-UpdateState $script:journalPath $script:journal
+        Start-UpdateTrayInUserSessions
+        Assert (!$launches.Count) 'Launched a tray without a user'
+        $script:journal=Get-Content -LiteralPath $script:journalPath -Raw | ConvertFrom-Json
+        $desktops=@($shell)
+        Start-UpdateTrayInUserSessions
+        Assert (($launches -join ',') -ceq '7') 'Did not launch after sign-in'
+      }
+      Check 'An existing user tray is confirmed without a duplicate launch' {
+        $desktops=@($shell)
+        $trays=@($tray)
+        $launches.Clear()
+        Start-UpdateTrayInUserSessions
+        Assert (!$launches.Count) 'Launched a duplicate tray'
+        $script:journal=Get-Content -LiteralPath $script:journalPath -Raw | ConvertFrom-Json
+        Assert ($script:journal.tray_started_after_update -eq $true) 'Confirmation was not persisted'
+        $trays=@()
+        Start-UpdateTrayInUserSessions
+        Assert (!$launches.Count) 'Relaunched a confirmed tray'
+      }
+      Check 'A temporary session launch failure remains retryable' {
+        $script:journal=@{phase='complete';tray_was_running=$false}
+        $desktops=@($shell)
+        $failLaunch=$true
+        Start-UpdateTrayInUserSessions
+        Assert (($diagnostics -join ',') -ceq 'tray_start_deferred') 'Missing bounded failure diagnostic'
+        Assert (!$script:journal['tray_started_after_update']) 'Failure completed tray startup'
+        $failLaunch=$false
+        Start-UpdateTrayInUserSessions
+        Assert (($launches -join ',') -ceq '7,7') 'Deferred launch was not retried'
+      }
+      Check 'A rolled back update does not start a tray that was absent' {
+        $script:journal=@{phase='verifying';tray_was_running=$false}
+        $launches.Clear()
+        Complete-UpdateJob 'rolled_back'
+        Start-UpdateTrayInUserSessions
+        Assert (!$launches.Count) 'Rollback started a previously absent tray'
+      }
+    } finally {
+      $script:barrier.Dispose()
+      $script:journal=$null
+    }
+  }
   Check 'Installation ACL trusts exact Windows servicing SID and blocks other writers' {
     $fixture=Join-Path $scratch 'acl-installation'
     New-Item -ItemType Directory -Path $fixture | Out-Null

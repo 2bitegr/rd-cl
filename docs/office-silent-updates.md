@@ -45,8 +45,13 @@ releases. Root key rotation requires its own reviewed trust rollout.
 The idle check tolerates the service, server, tray and a main window started
 without arguments (it only hides on close). The protected IPC probe must still
 report no incoming or outgoing session; connection, CM and install windows block.
-The hidden main window is stopped with the other core processes and is not
-reopened afterwards; the tray is restored as before.
+After a successful update, the worker invokes only `--tray` in signed-in Windows
+desktop sessions. It checks for an existing tray first and records completion
+once the tray is observed. With no signed-in desktop, the completed update
+journal keeps this check pending through worker restarts. The installed Windows
+Startup shortcut can start the tray at sign-in, and the worker retries on its
+next cycle. Rollback still restores only trays that were running before the
+update.
 
 Manual install/update/service-removal/uninstall batches first stop only the owned
 worker and recovery task through the existing elevated path. A physical operation

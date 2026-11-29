@@ -475,11 +475,53 @@ function Retire-PreviousUpdateAttempt {
     Remove-Item -LiteralPath $path
 }
 
+function Start-UpdateTrayInUserSessions {
+    if (!$script:journal -or $script:journal.phase -ne 'complete') { return }
+    $started = if ($script:journal -is [Collections.IDictionary]) {
+        $script:journal['tray_started_after_update']
+    } elseif ($script:journal.PSObject.Properties['tray_started_after_update']) {
+        $script:journal.tray_started_after_update
+    }
+    if ($started -eq $true) { return }
+    try {
+        # Explorer marks a user desktop that can run a tray icon. The native
+        # helper revalidates the session and launches with that user's token.
+        $shellPath = Join-Path $env:windir 'explorer.exe'
+        $sessions = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" |
+            Where-Object { $_.SessionId -gt 0 -and $_.ExecutablePath -ieq $shellPath } |
+            ForEach-Object { [uint32]$_.SessionId } | Sort-Object -Unique)
+        if (!$sessions.Count) { return }
+        $running = @(Get-CimInstance Win32_Process -Filter "Name='$([IO.Path]::GetFileName($script:CorePath))'" |
+            Where-Object { $_.ExecutablePath -ieq $script:CorePath -and $_.CommandLine -match '\s--tray(?:\s|$)' } |
+            ForEach-Object { [uint32]$_.SessionId })
+        $missing = @($sessions | Where-Object { $_ -notin $running })
+        if ($missing.Count) {
+            foreach ($session in $missing) {
+                try { Invoke-UpdateCore '--office-update-restore-tray' @([string][uint32]$session) | Out-Null }
+                catch { Write-UpdateDiagnostic 'tray_start_deferred' }
+            }
+            # Confirm the process in a later cycle, including a shortcut
+            # launch at sign-in, before recording that this update is done.
+            return
+        }
+        if ($script:journal -is [Collections.IDictionary]) {
+            $script:journal['tray_started_after_update'] = $true
+        } else {
+            $script:journal | Add-Member -NotePropertyName tray_started_after_update -NotePropertyValue $true -Force
+        }
+        Write-UpdateState $script:journalPath $script:journal
+    } catch {
+        try { Write-UpdateDiagnostic 'tray_start_deferred' } catch { Write-Verbose 'Could not log the deferred tray launch.' }
+    }
+}
+
 function Complete-UpdateJob([string]$Phase) {
     $script:journal.phase=$Phase
     Write-UpdateState $script:journalPath $script:journal
     $script:barrier.Reset() | Out-Null
-    if($Phase -in @('complete','rolled_back') -and $script:journal.tray_was_running) {
+    if($Phase -eq 'complete') {
+        Start-UpdateTrayInUserSessions
+    } elseif($Phase -eq 'rolled_back' -and $script:journal.tray_was_running) {
         # The worker runs in session 0: restore the tray in each user session
         # it was running in (as the RustDesk updater does), never in session 0.
         # The journal is a hashtable in the worker that created it and a
@@ -587,6 +629,7 @@ function Invoke-UpdateCycle {
         Restore-UpdateBackup
         Complete-UpdateJob 'rolled_back'
     }
+    Start-UpdateTrayInUserSessions
     $pending=$null
     if($script:journal -and ($script:journal.pending_action -or $script:journal.phase -notin @('complete','rolled_back','cancelled','failed'))) {$pending=$script:journal.job.id}
     $poll = Invoke-OfficeUpdate 'poll' @{report=(Get-UpdateReport);pending_job_id=$pending}
