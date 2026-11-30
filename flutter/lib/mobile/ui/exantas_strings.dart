@@ -375,6 +375,14 @@ class FvStrings {
         return afterHoursRateInvalid;
       case 'signature_invalid':
         return 'Η υπογραφή δεν έγινε δεκτή. Υπόγραψε ξανά ή κλείσε χωρίς υπογραφή.';
+      case 'visit_departure_only':
+        return 'Μετά το αίτημα κλεισίματος επιτρέπεται μόνο η καταγραφή αναχώρησης.';
+      case 'technician_overlap':
+        return 'Η παρουσία του τεχνικού επικαλύπτεται με άλλη επίσκεψη.';
+      case 'clock_skew_suspected':
+        return 'Η ώρα της συσκευής φαίνεται να διαφέρει από την ώρα του Office.';
+      case 'gps_fix_outside_arrival':
+        return 'Η μέτρηση GPS ήταν εκτός του χρονικού παραθύρου άφιξης.';
       case 'visit_closed':
         return 'Το δελτίο έχει κλείσει — επικοινωνήστε με διαχειριστή.';
       case 'field_visit_lead_required':

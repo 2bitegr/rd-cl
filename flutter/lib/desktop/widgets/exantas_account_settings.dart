@@ -1,5 +1,7 @@
+import '../../models/exantas_office_work.dart' show describeOfficeError;
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class ExantasAccountStatus {
   const ExantasAccountStatus({
@@ -32,6 +34,7 @@ class ExantasAccountSettings extends StatefulWidget {
     required this.logoutLegacy,
     required this.nativeRequired,
     this.renewInstallation,
+    this.logoutWarning,
   });
 
   final Future<ExantasAccountStatus> Function() loadStatus;
@@ -41,6 +44,9 @@ class ExantasAccountSettings extends StatefulWidget {
   final Future<void> Function() logoutLegacy;
   final bool nativeRequired;
   final Future<void> Function()? renewInstallation;
+  /// Optional: text describing unsent local work. When it returns text, the
+  /// technician confirms before signing out (the work stays on this device).
+  final Future<String?> Function()? logoutWarning;
 
   @override
   State<ExantasAccountSettings> createState() => _ExantasAccountSettingsState();
@@ -52,6 +58,7 @@ class _ExantasAccountSettingsState extends State<ExantasAccountSettings> {
   ExantasAccountStatus? _status;
   String? _error;
   bool _busy = false;
+  bool _showPassword = false;
   Future<void>? _refreshPending;
   Timer? _timer;
 
@@ -106,13 +113,44 @@ class _ExantasAccountSettingsState extends State<ExantasAccountSettings> {
       await action();
     } catch (e) {
       if (mounted) setState(() {
-        _error = e.toString().replaceFirst(RegExp(r'^(Exception|Bad state):\s*'), '');
+        _error = describeOfficeError(e);
       });
     } finally {
       if (mounted) _password.clear();
       await _refresh();
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _login() => _run(() async {
+        if (_email.text.trim().isEmpty || _password.text.isEmpty) {
+          throw StateError('Συμπληρώστε email και κωδικό Office.');
+        }
+        await widget.login(_email.text, _password.text);
+        TextInput.finishAutofillContext();
+      });
+
+  Future<void> _confirmLogout() async {
+    String? warning;
+    try {
+      warning = await widget.logoutWarning?.call();
+    } catch (_) {
+      warning = 'Δεν επιβεβαιώθηκε αν υπάρχουν εργασίες που δεν έχουν σταλεί.';
+    }
+    if (!mounted) return;
+    if (warning != null) {
+      final ok = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
+        title: const Text('Αποσύνδεση από το Office;'),
+        content: Text('$warning\n\nΘα μείνουν σε αυτή τη συσκευή και θα σταλούν '
+            'όταν ξανασυνδεθείτε με τον ίδιο λογαριασμό.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Ακύρωση')),
+          TextButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Αποσύνδεση')),
+        ],
+      ));
+      if (ok != true || !mounted) return;
+    }
+    await _run(widget.logout);
   }
 
   @override
@@ -134,7 +172,7 @@ class _ExantasAccountSettingsState extends State<ExantasAccountSettings> {
         ],
         if (status?.legacySignedIn == true) ...[
           const SizedBox(height: 12),
-          const Text('Υπάρχει ξεχωριστή σύνδεση RustDesk σε αυτόν τον υπολογιστή. '
+          const Text('Υπάρχει ξεχωριστή σύνδεση RustDesk σε αυτή τη συσκευή. '
               'Αποσυνδεθείτε πρώτα για να συνεχίσετε με το Office. '
               'Ο χρήστης και το ID δεν διαγράφονται.'),
           OutlinedButton(
@@ -174,38 +212,54 @@ class _ExantasAccountSettingsState extends State<ExantasAccountSettings> {
               child: const Text('Νέο αίτημα μετά από ανάκληση'),
             ),
           OutlinedButton(
-            onPressed: enabled ? () => _run(widget.logout) : null,
+            onPressed: enabled ? _confirmLogout : null,
             child: const Text('Αποσύνδεση από το Office'),
           ),
         ] else if (status != null) ...[
-          TextField(
-            controller: _email,
-            enabled: enabled,
-            keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(labelText: 'Email Office'),
-          ),
-          TextField(
-            controller: _password,
-            enabled: enabled,
-            obscureText: true,
-            enableSuggestions: false,
-            autocorrect: false,
-            decoration: const InputDecoration(labelText: 'Κωδικός Office'),
+          AutofillGroup(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              TextField(
+                key: const ValueKey('exantas-office-email'),
+                controller: _email,
+                enabled: enabled,
+                keyboardType: TextInputType.emailAddress,
+                textInputAction: TextInputAction.next,
+                autofillHints: const [AutofillHints.email, AutofillHints.username],
+                autocorrect: false,
+                decoration: const InputDecoration(labelText: 'Email Office'),
+              ),
+              TextField(
+                key: const ValueKey('exantas-office-password'),
+                controller: _password,
+                enabled: enabled,
+                obscureText: !_showPassword,
+                enableSuggestions: false,
+                autocorrect: false,
+                textInputAction: TextInputAction.done,
+                autofillHints: const [AutofillHints.password],
+                onSubmitted: (_) { if (enabled) _login(); },
+                decoration: InputDecoration(
+                  labelText: 'Κωδικός Office',
+                  suffixIcon: IconButton(
+                    tooltip: _showPassword ? 'Απόκρυψη κωδικού' : 'Εμφάνιση κωδικού',
+                    icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
+                    onPressed: () => setState(() => _showPassword = !_showPassword),
+                  ),
+                ),
+              ),
+            ]),
           ),
           const SizedBox(height: 12),
           ElevatedButton(
-            onPressed: enabled ? () => _run(() async {
-              if (_email.text.trim().isEmpty || _password.text.isEmpty) {
-                throw StateError('Συμπληρώστε email και κωδικό Office.');
-              }
-              await widget.login(_email.text, _password.text);
-            }) : null,
+            key: const ValueKey('exantas-office-login'),
+            onPressed: enabled ? _login : null,
             child: const Text('Σύνδεση'),
           ),
         ],
         if (_error != null) ...[
           const SizedBox(height: 12),
-          Text(_error!, semanticsLabel: 'Σφάλμα: $_error'),
+          Text(_error!, semanticsLabel: 'Σφάλμα: $_error',
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
           if (status == null)
             TextButton(onPressed: _busy ? null : _refresh,
                 child: const Text('Επανάληψη ελέγχου')),

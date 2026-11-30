@@ -4,6 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   late DateTime clock;
+  // Extra wall-clock movement that the monotonic clock does not see
+  // (Android deep sleep, or the user changing the time).
+  late Duration wallShift;
   late bool enabled;
   late List<ExAuthResult> results;
   late int prompts;
@@ -11,12 +14,14 @@ void main() {
 
   setUp(() {
     clock = DateTime(2026, 1, 1, 12);
+    wallShift = Duration.zero;
     enabled = true;
     results = [ExAuthResult.success];
     prompts = 0;
     c = ExAppLockController(
         isEnabled: () => enabled,
-        now: () => clock,
+        elapsed: () => clock.difference(DateTime(2026, 1, 1, 12)),
+        now: () => clock.add(wallShift),
         authenticate: () async {
           prompts++;
           return results.length > 1 ? results.removeAt(0) : results.first;
@@ -94,6 +99,24 @@ void main() {
     results = [ExAuthResult.failed];
     c.didChangeAppLifecycleState(AppLifecycleState.resumed);
     await Future<void>.delayed(Duration.zero);
+    expect(c.locked.value, true);
+  });
+
+  test('deep sleep: monotonic clock stalls, wall clock still locks', () async {
+    await c.start();
+    c.didChangeAppLifecycleState(AppLifecycleState.paused);
+    clock = clock.add(const Duration(seconds: 30));
+    wallShift = const Duration(hours: 1);
+    c.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    expect(c.locked.value, true);
+  });
+
+  test('wall clock set back while away still locks', () async {
+    await c.start();
+    c.didChangeAppLifecycleState(AppLifecycleState.paused);
+    clock = clock.add(const Duration(seconds: 10));
+    wallShift = const Duration(hours: -2);
+    c.didChangeAppLifecycleState(AppLifecycleState.resumed);
     expect(c.locked.value, true);
   });
 

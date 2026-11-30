@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -123,6 +124,19 @@ void main() {
   }
 
   group('attendance', () {
+    testWidgets('after a close request an open participant sees only departure and warnings', (tester) async {
+      phone(tester);
+      final rig = Rig();
+      final v = await rig.visit();
+      v.localStatus = FvLocalStatus.awaiting;
+      v.warnings = ['technician_overlap'];
+      await tester.pumpWidget(host(Scaffold(body: FvAttendancePanel(env: rig.env, visitId: v.id))));
+      expect(find.byKey(const ValueKey('fv-pause')), findsNothing);
+      expect(find.byKey(const ValueKey('fv-arrive')), findsNothing);
+      expect(find.byKey(const ValueKey('fv-depart')), findsOneWidget);
+      expect(find.text('Η παρουσία του τεχνικού επικαλύπτεται με άλλη επίσκεψη.'), findsOneWidget);
+    });
+
     testWidgets('GPS failure still records arrival and shows the flag', (tester) async {
       phone(tester);
       final rig = Rig()..fix = null;
@@ -149,6 +163,26 @@ void main() {
       expect(a.lat, 37.97);
       expect(a.gpsMissing, isFalse);
       expect(find.text('Χωρίς GPS'), findsNothing);
+    });
+
+    testWidgets('arrival keeps the button time while GPS is pending', (tester) async {
+      phone(tester);
+      final rig = Rig();
+      final v = await rig.visit(arrive: false);
+      final pressedAt = rig.clock;
+      final location = Completer<FvFix?>();
+      final env = FvEnv(sync: rig.sync, now: () => rig.clock,
+        locate: () => location.future, scanBarcode: (_) async => null,
+        pickPhoto: () async => null);
+      await tester.pumpWidget(host(Scaffold(body: FvAttendancePanel(env: env, visitId: v.id))));
+      await tester.tap(find.byKey(const ValueKey('fv-arrive')));
+      rig.clock = rig.clock.add(const Duration(seconds: 15));
+      location.complete(FvFix(37.97, 23.72, 8, rig.clock));
+      await tester.pump();
+      await tester.pump();
+      final attendance = rig.sync.visit(v.id)!.myAttendance;
+      expect(attendance.arrivalAt, pressedAt);
+      expect(attendance.fixAt, rig.clock);
     });
 
     testWidgets('pause toggles to resume; depart ends the span and hides the controls', (tester) async {

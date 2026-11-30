@@ -560,6 +560,46 @@ void main() {
   });
 
   group('pull and merge', () {
+    test('a failed detail is retried without blocking other visits or advancing the cursor', () async {
+      const failed = '11111111-1111-4111-8111-111111111111';
+      const ok = '22222222-2222-4222-8222-222222222222';
+      var shouldFail = true;
+      final sync = make();
+      office.onGet = (path) async {
+        if (path.contains('?')) {
+          return {'items': [{'id': failed, 'revision': '1'}, {'id': ok, 'revision': '1'}],
+            'server_time': '2026-11-21T09:31:00Z'};
+        }
+        if (path.endsWith(failed) && shouldFail) throw StateError('synthetic detail failure');
+        return {'visit': visitDto(path.split('/').last)};
+      };
+      await expectLater(sync.pull(), throwsStateError);
+      expect(sync.visit(ok), isNotNull);
+      expect(sync.visit(failed), isNull);
+      expect(await store.readMeta('pull'), isNull);
+      shouldFail = false;
+      await sync.pull();
+      expect(sync.visit(failed), isNotNull);
+      expect((await store.readMeta('pull'))?['server_time'], '2026-11-21T09:31:00Z');
+    });
+
+    test('reads beyond page 50 before advancing the cursor', () async {
+      const id = '22222222-2222-4222-8222-222222222222';
+      final pages = <int>[];
+      final sync = make();
+      office.onGet = (path) async {
+        if (!path.contains('?')) return {'visit': visitDto(id)};
+        final page = int.parse(Uri.parse(path).queryParameters['page']!);
+        pages.add(page);
+        return {'items': page == 52 ? [{'id': id, 'revision': '1'}] : [],
+          if (page < 52) 'next_page': page + 1, 'server_time': '2026-11-21T09:31:00Z'};
+      };
+      await sync.pull();
+      expect(pages, List.generate(52, (index) => index + 1));
+      expect(sync.visit(id), isNotNull);
+      expect(await store.readMeta('pull'), isNotNull);
+    });
+
     test('list then get for newer revisions; server wins for status and others', () async {
       final (sync, v) = await started(arrive: false);
       echoOffice();

@@ -492,8 +492,16 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
       TTextMenu(
           child: Text(translate('Note')),
           onPressed: () async {
-            bool isLogin =
-                bind.mainGetLocalOption(key: 'access_token').isNotEmpty;
+            // Android notes are sent with the Office native token.
+            bool isLogin = bind.mainGetLocalOption(
+                    key: isAndroid
+                        ? 'exantas.office.native_access_token'
+                        : 'access_token')
+                .isNotEmpty;
+            if (!isLogin && isAndroid) {
+              showToast('Συνδεθείτε πρώτα στο Office από το Exantas Support.');
+              return;
+            }
             if (!isLogin) {
               final res = await loginDialog();
               if (res != true) return;

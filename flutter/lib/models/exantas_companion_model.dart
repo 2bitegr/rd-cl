@@ -93,6 +93,7 @@ class ExantasCompanionService implements ExantasIdentityActions {
   static Listenable get accountChanges => _accountChanges;
   static void notifyAccountChanged() => _accountChanges.changed();
   static final _nativeFence = ExantasNativeAuthFence();
+  static final _androidSecretFence = ExantasNativeAuthFence();
   static Future<String>? _androidStaffRefresh;
   final ExantasSecureStore _secureStore = const ExantasSecureStore();
 
@@ -110,7 +111,8 @@ class ExantasCompanionService implements ExantasIdentityActions {
       enrollmentPending: bind.mainGetLocalOption(key: kExantasEnrollmentPending).isNotEmpty,
       nativeConfirmationRequired:
           bind.mainGetLocalOption(key: kExantasNativeConfirm).isNotEmpty,
-      nativeReady: bind.mainGetLocalOption(key: kExantasNativeReady) == 'Y' &&
+      nativeReady: (!Platform.isAndroid || companionToken.trim().isNotEmpty) &&
+          bind.mainGetLocalOption(key: kExantasNativeReady) == 'Y' &&
           bind.mainGetLocalOption(key: kExantasNativeConfirm).isEmpty,
       apiBase: apiBase,
       officeUserId: bind.mainGetLocalOption(key: kExantasOfficeUserId),
@@ -132,7 +134,7 @@ class ExantasCompanionService implements ExantasIdentityActions {
         !['technician', 'admin'].contains(before.supportRole) ||
         before.apiBase.replaceFirst(RegExp(r'/+$'), '') != kDefaultExantasOfficeApiBase) return null;
     final response = await _get('/rustdesk-companion/workflow-capabilities',
-      bearerToken: before.companionToken).timeout(const Duration(seconds: 12));
+      bearerToken: before.companionToken, timeout: const Duration(seconds: 12));
     _requireSameCompanion(before, await loadStatus());
     if (response['status'] != 'ok' || response['office_user_id'] != before.officeUserId ||
         response['pairing_id'] is! String || (response['pairing_id'] as String).isEmpty) return null;
@@ -262,7 +264,7 @@ class ExantasCompanionService implements ExantasIdentityActions {
         'expected_unattended_enabled': preview.unattended,
         'label': 'Exantas Support $peerId', 'device_name': 'Exantas Support $peerId',
         'client_version': version, 'install_mode': isRunningInPortableMode() ? 'portable' : 'unknown',
-        'platform': 'windows',
+        'platform': Platform.operatingSystem,
       })).timeout(const Duration(seconds: 20));
     if (httpResponse.statusCode >= 400 && httpResponse.statusCode < 500) {
       Map<String, dynamic> error = {};
@@ -404,17 +406,34 @@ class ExantasCompanionService implements ExantasIdentityActions {
     }
 
     final old = await loadStatus();
-    if (old.technicianLoggedIn) await _logoutTechnician();
     final peerId = (await bind.mainGetMyId()).trim();
     if (peerId.isEmpty) {
       throw Exception('RustDesk ID is not ready yet.');
     }
 
-    final pair = await _post('/rustdesk-companion/pair', {
+    final pairBody = {
       'office_access_token': officeToken,
       'rustdesk_peer_id': peerId,
       'device_name': 'Exantas Support Technician',
-    });
+    };
+    if (old.technicianLoggedIn) {
+      // Keep the old local/native session if the new account has no transfer.
+      // Pairing independently repeats the authorization under the same peer lock.
+      final check = await _officeTimeout(http.post(
+        Uri.parse('$apiBase/rustdesk-companion/pair-check'),
+        headers: _headers(null),
+        body: jsonEncode(pairBody),
+      ));
+      final legacy = check.statusCode == 404 &&
+          _decodeMap(check.body)['message'] == 'Route not found.';
+      if (!legacy) {
+        if (_decodeResponse(check.statusCode, check.body)['status'] != 'ok') {
+          throw StateError('Δεν επιβεβαιώθηκε η δυνατότητα σύζευξης στο Office.');
+        }
+      }
+      await _logoutTechnician();
+    }
+    final pair = await _post('/rustdesk-companion/pair', pairBody);
     final companionToken = _string(pair['token']);
     if (companionToken.isEmpty) {
       throw Exception('Office did not return a companion token.');
@@ -445,7 +464,7 @@ class ExantasCompanionService implements ExantasIdentityActions {
       try {
         await _post(hasLease ? '/rustdesk-companion/native-logout' : '/rustdesk-companion/logout',
             hasLease && exantasNativeDesktop ? {'contract_version': 2} : {},
-            bearerToken: status.companionToken).timeout(const Duration(seconds: 12));
+            bearerToken: status.companionToken, timeout: const Duration(seconds: 12));
       } on ExantasCompanionPairingGone {
         // Office already closed this exact pairing (e.g. administrator
         // revocation), so there is no live interval left to protect. Without
@@ -552,8 +571,7 @@ class ExantasCompanionService implements ExantasIdentityActions {
       now: () => DateTime.now().millisecondsSinceEpoch ~/ 1000,
       request: () async => await _post('/rustdesk-companion/native-session',
         {'device_uuid': androidSourceUuid ?? await bind.mainGetUuid(),
-          if (exantasNativeDesktop) ...{'contract_version': 2, 'installation_key': installationKey}}, bearerToken: before.companion)
-          .timeout(const Duration(seconds: 12)),
+          if (exantasNativeDesktop) ...{'contract_version': 2, 'installation_key': installationKey}}, bearerToken: before.companion, timeout: const Duration(seconds: 12)),
       store: (lease) async {
         await _setSecretLocalOption(kExantasNativeLease, jsonEncode(lease));
         await bind.mainSetLocalOption(key: kExantasNativeExpiry, value: '${lease['expires_at']}');
@@ -601,7 +619,7 @@ class ExantasCompanionService implements ExantasIdentityActions {
           'peer_id': peerId,
           'client_version': version,
           'install_mode': isRunningInPortableMode() ? 'portable' : 'unknown',
-          'platform': 'windows',
+          'platform': Platform.operatingSystem,
         },
         bearerToken: status.deviceToken);
     // Optional bootstrap is isolated from normal heartbeat and customer work.
@@ -626,9 +644,12 @@ class ExantasCompanionService implements ExantasIdentityActions {
     }
     final operation = exchangeOfficeStaffLease(before: identity, current: _nativeIdentity,
       now: () => DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      request: () => _post('/rustdesk-companion/staff-session', {}, bearerToken: status.companionToken)
-        .timeout(const Duration(seconds: 12)),
-      store: (lease) => _setSecretLocalOption(kExantasAndroidStaffLease, jsonEncode(lease)))
+      request: () => _post('/rustdesk-companion/staff-session', {},
+        bearerToken: status.companionToken, timeout: const Duration(seconds: 12)),
+      store: (lease) => _nativeFence.runWhenIdle(() async {
+        _requireSameCompanion(status, await loadStatus());
+        await _setSecretLocalOption(kExantasAndroidStaffLease, jsonEncode(lease));
+      }))
       .then((lease) => lease['access_token'] as String);
     _androidStaffRefresh = operation;
     try { return await operation; }
@@ -646,17 +667,37 @@ class ExantasCompanionService implements ExantasIdentityActions {
     if ((expectedOwner != null && before.officeUserId != expectedOwner) ||
         (expectedApi != null && before.apiBase != expectedApi)) throw StateError('Η σύνδεση Office άλλαξε.');
     nativeApiOrigin(before.apiBase.replaceFirst(RegExp(r'/api/v1/?$'), ''));
-    final token = await _androidStaffToken(before);
-    if (!before.technicianLoggedIn || before.officeUserId.isEmpty || token.isEmpty) {
-      throw StateError('Απαιτείται νέα είσοδος στο Office.');
-    }
-    _requireSameCompanion(before, await loadStatus());
     final uri = Uri.parse('${before.apiBase}$path');
-    final response = await (body == null
-      ? http.get(uri, headers: _headers(token))
-      : http.post(uri, headers: _headers(token), body: jsonEncode(body)))
-        .timeout(const Duration(seconds: 20));
-    _requireSameCompanion(before, await loadStatus());
+    Future<http.Response> send(String token) async {
+      _requireSameCompanion(before, await loadStatus());
+      final headers = _headers(token);
+      if (body != null && path.startsWith('/support-workflow/field-visits')) {
+        headers['x-office-client-sent-at'] = DateTime.now().toUtc().toIso8601String();
+      }
+      final response = await _officeTimeout(body == null
+          ? http.get(uri, headers: headers)
+          : http.post(uri, headers: headers, body: jsonEncode(body)));
+      _requireSameCompanion(before, await loadStatus());
+      return response;
+    }
+
+    final token = await _androidStaffToken(before);
+    final response = await requestWithAndroidStaffRenewal(
+      token: token,
+      send: send,
+      status: (response) => response.statusCode,
+      readOnly: body == null,
+      renew: () async {
+        await _nativeFence.runWhenIdle(() async {
+          _requireSameCompanion(before, await loadStatus());
+          final lease = _decodeMap(await _getSecretLocalOption(kExantasAndroidStaffLease));
+          if (lease['access_token'] == token) {
+            await _setSecretLocalOption(kExantasAndroidStaffLease, '');
+          }
+        });
+        return _androidStaffToken(before);
+      },
+    );
     return _decodeResponse(response.statusCode, response.body);
   }
 
@@ -941,20 +982,27 @@ class ExantasCompanionService implements ExantasIdentityActions {
     );
   }
 
-  Future<Map<String, dynamic>> _get(String path, {String? bearerToken}) async {
-    final response = await http.get(
+  Future<T> _officeTimeout<T>(Future<T> request,
+      [Duration limit = const Duration(seconds: 18)]) =>
+      request.timeout(limit, onTimeout: () {
+        throw TimeoutException('Το Office δεν απάντησε εγκαίρως. Ελέγξτε τη σύνδεσή σας.');
+      });
+
+  Future<Map<String, dynamic>> _get(String path,
+      {String? bearerToken, Duration timeout = const Duration(seconds: 18)}) async {
+    final response = await _officeTimeout(http.get(
       Uri.parse('$apiBase$path'),
       headers: _headers(bearerToken),
-    );
+    ), timeout);
     return _decodeAuthorized(response.statusCode, response.body, bearerToken);
   }
 
   Future<Map<String, dynamic>?> _getOptional404(String path,
       {String? bearerToken}) async {
-    final response = await http.get(
+    final response = await _officeTimeout(http.get(
       Uri.parse('$apiBase$path'),
       headers: _headers(bearerToken),
-    );
+    ));
     return decodeExantasOptional404(
       response.statusCode,
       () => _decodeAuthorized(response.statusCode, response.body, bearerToken),
@@ -962,12 +1010,12 @@ class ExantasCompanionService implements ExantasIdentityActions {
   }
 
   Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body,
-      {String? bearerToken}) async {
-    final response = await http.post(
+      {String? bearerToken, Duration timeout = const Duration(seconds: 18)}) async {
+    final response = await _officeTimeout(http.post(
       Uri.parse('$apiBase$path'),
       headers: _headers(bearerToken),
       body: jsonEncode(body),
-    );
+    ), timeout);
     return _decodeAuthorized(response.statusCode, response.body, bearerToken);
   }
 
@@ -1080,7 +1128,18 @@ class ExantasCompanionService implements ExantasIdentityActions {
     if (storedValue.isEmpty) {
       return '';
     }
-    var value = (await _secureStore.unprotectAsync(storedValue)).trim();
+    var value = (await (Platform.isAndroid
+        ? readExantasAndroidSecret(
+            storedValue: storedValue,
+            unprotect: _secureStore.unprotectAsync,
+            clearIfUnchanged: (unreadable) => _androidSecretFence.runWhenIdle(() async {
+              if (bind.mainGetLocalOption(key: key) == unreadable) {
+                await bind.mainSetLocalOption(key: key, value: '');
+              }
+            }),
+          )
+        : _secureStore.unprotectAsync(storedValue))).trim();
+    if (value.isEmpty) return '';
     if (Platform.isAndroid && key == kExantasCompanionToken) {
       final scoped = _decodeMap(value);
       if (scoped['office_api_base'] != apiBase || scoped['token'] is! String) {
@@ -1097,8 +1156,13 @@ class ExantasCompanionService implements ExantasIdentityActions {
   Future<void> _setSecretLocalOption(String key, String value) async {
     final plain = Platform.isAndroid && key == kExantasCompanionToken && value.trim().isNotEmpty
       ? jsonEncode({'office_api_base': apiBase, 'token': value.trim()}) : value.trim();
-    final protectedValue = await _secureStore.protectAsync(plain);
-    await bind.mainSetLocalOption(key: key, value: protectedValue);
+    final protectedValue = plain.isEmpty ? '' : await _secureStore.protectAsync(plain);
+    Future<void> persist() => bind.mainSetLocalOption(key: key, value: protectedValue);
+    if (Platform.isAndroid) {
+      await _androidSecretFence.runWhenIdle(persist);
+    } else {
+      await persist();
+    }
   }
 
   String _generatePassword() {

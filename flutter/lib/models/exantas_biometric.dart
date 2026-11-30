@@ -16,8 +16,15 @@ const String kExantasBiometricUnlock = 'exantas.biometric_unlock';
 bool exantasBiometricEnabled() =>
     bind.mainGetLocalOption(key: kExantasBiometricUnlock) == 'Y';
 
-Future<void> exantasSetBiometricEnabled(bool on) => bind.mainSetLocalOption(
-    key: kExantasBiometricUnlock, value: on ? 'Y' : '');
+const _window = MethodChannel('exantas.app.window');
+
+Future<void> exantasApplyLockPrivacy() =>
+    _window.invokeMethod<void>('setSecure', exantasBiometricEnabled());
+
+Future<void> exantasSetBiometricEnabled(bool on) async {
+  await bind.mainSetLocalOption(key: kExantasBiometricUnlock, value: on ? 'Y' : '');
+  await exantasApplyLockPrivacy();
+}
 
 LocalAuthPlatform get _auth => LocalAuthPlatform.instance;
 

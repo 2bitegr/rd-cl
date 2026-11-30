@@ -12,6 +12,22 @@ const String _dpapiPrefix = 'dpapi:v1:';
 // Linux: sealed with a per-user key kept in the desktop keyring (libsecret).
 const String _keyringPrefix = 'secret:v1:';
 
+/// Android option recovery. The journal uses raw unprotect so its encrypted
+/// files stay available for separate quarantine/recovery.
+Future<String> readExantasAndroidSecret({
+  required String storedValue,
+  required Future<String> Function(String) unprotect,
+  required Future<void> Function(String) clearIfUnchanged,
+}) async {
+  try {
+    return await unprotect(storedValue);
+  } on PlatformException catch (error) {
+    if (error.code != 'office_secure_unreadable') rethrow;
+    await clearIfUnchanged(storedValue);
+    return '';
+  }
+}
+
 class ExantasSecureStore {
   const ExantasSecureStore();
 

@@ -1,3 +1,4 @@
+import '../../models/exantas_office_work.dart' show cleanOfficeErrorText;
 import 'package:flutter/material.dart';
 import '../ui/ex_card.dart';
 import '../ui/ex_empty_state.dart';
@@ -432,8 +433,7 @@ class ExantasErrorCard extends StatelessWidget {
               const SizedBox(width: ExantasTokens.space2),
               Expanded(
                   child: Text(
-                      error!.replaceFirst(
-                          RegExp(r'^(Exception|Bad state):\s*'), ''),
+                      cleanOfficeErrorText(error!),
                       style: TextStyle(color: t.danger))),
             ])));
   }

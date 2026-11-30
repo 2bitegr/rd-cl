@@ -55,6 +55,9 @@ class ExantasPendingList extends StatelessWidget {
                     ExStatusPill(item.label, status: pendingStatus(item.kind)),
                   ]),
                   if (item.workTitle != null) Text(item.workTitle!, style: text.bodyMedium),
+                  if (item.row['refresh_error'] is String)
+                    Text(item.row['refresh_error'] as String,
+                        style: text.bodySmall?.copyWith(color: t.danger)),
                   const SizedBox(height: ExantasTokens.space1),
                   Text(item.isCreation ? 'Πελάτης ${item.row['customer_id']}' : 'RustDesk ${item.peerId}',
                       style: text.bodySmall?.copyWith(color: t.textSecondary)),

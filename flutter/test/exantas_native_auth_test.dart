@@ -21,6 +21,12 @@ void main() {
     for (final status in [204, 301, 401, 403, 500, 502]) {
       expect(legacyLogoutConfirmed(status, 'null'), isFalse);
     }
+    // An already-invalid token: the native API answers JSON 401 with an error.
+    expect(legacyLogoutConfirmed(401, '{"error":"Unauthorized"}'), isTrue);
+    for (final body in ['', '<html>401</html>', '{}', '{"error":""}', '[]']) {
+      expect(legacyLogoutConfirmed(401, body), isFalse);
+    }
+    expect(legacyLogoutConfirmed(403, '{"error":"Forbidden"}'), isFalse);
     for (final body in ['', '<html>proxy</html>', 'error code: 502', '{}',
       '{"error":"unauthorized"}', '[]', '"ok"']) {
       expect(legacyLogoutConfirmed(200, body), isFalse);

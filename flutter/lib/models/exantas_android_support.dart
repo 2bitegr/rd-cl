@@ -30,6 +30,7 @@ class ExantasAndroidSupport {
       get: (path, row) => get(path, scope: row), post: (path, body, row) => post(path, body, scope: row),
       requireOwner: requireOwner);
   bool _refreshing = false;
+  static const _refreshError = 'Η συνεδρία δεν ενημερώθηκε από το Office. Δοκιμάστε ξανά.';
   Future<Map<String, dynamic>> get(String path, {Map<String, dynamic>? scope}) => service.androidOfficeRequest(path,
     expectedOwner: scope?['owner'] as String?, expectedApi: scope?['api'] as String?);
   Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body, {Map<String, dynamic>? scope}) =>
@@ -64,37 +65,57 @@ class ExantasAndroidSupport {
         (r['financial_operation'] != null || (r['decision'] != 'completed' && r['decision'] != 'excluded'))).toList();
       for (final row in rows) {
         final native = row['rustdesk_session_id']?.toString() ?? '';
-        if (native.isEmpty || native == '0') continue;
-        var context = await service.lookupWorkContext(peerId: row['peer_id'] as String,
-          fromPeer: from, rustDeskSessionId: native);
-        if (context == null || context.classification == ExantasWorkContextClassification.pendingIdentity) continue;
-        if (context.classification == ExantasWorkContextClassification.excluded) {
-          await save(row, {'decision': 'excluded'}); continue;
-        }
-        final selection = row['mobile_work'];
-        if (!context.isV2Bound && selection is Map && context.remoteSessionId != null) {
-          context = await service.claimWorkContext(workItemId: selection['work_item_id'] as String,
-            remoteSessionId: context.remoteSessionId!, expectedRevision: selection['revision'].toString(),
-            idempotencyKey: 'android_claim_${row['event_id']}',
-            expectedOfficeUserId: row['owner'] as String, expectedApiBase: row['api'] as String);
-        }
-        if (context.isV2Bound) {
-          if (selection is Map && context.workItemId != selection['work_item_id']) {
-            await save(row, {'office_review': 'conflict'});
-            throw StateError('Η συνεδρία ανήκει σε άλλη εργασία. Απαιτείται έλεγχος Office.');
+        if (native.isEmpty || native == '0' || row['office_review'] == 'conflict') continue;
+        try {
+          await _refreshRow(row, from, native);
+        } catch (_) {
+          // A storage/account failure may also prevent the error write. Keep
+          // processing independent rows and still surface a global error.
+          try {
+            await save(row, {'refresh_error': _refreshError});
+          } catch (_) {
+            journal.queue.error = _refreshError;
           }
-          await save(row, {'remote_session_id': context.remoteSessionId, 'work_item_id': context.workItemId});
-          final authoritative = await get('/support-workflow/items/${context.workItemId}', scope: row);
-          await _remember(row, authoritative);
-          if (authoritative['item']?['support_state'] == 'finalized' && authoritative['current_report']?['id'] != null &&
-              (authoritative['activities']?['sessions'] as List? ?? []).whereType<Map>().any((s) => s['id'] == context!.remoteSessionId)) {
-            await save(row, {'decision': 'completed', 'resolved_in_office_report': authoritative['current_report']['id'],
-              'resolved_operation': journal.queue.records[row['event_id']]?['financial_operation'], 'financial_operation': null});
-          }
-
         }
       }
     } finally { _refreshing = false; }
+  }
+
+  Future<void> _refreshRow(Map<String, dynamic> row, String from, String native) async {
+    await requireOwner(row);
+    var context = await service.lookupWorkContext(peerId: row['peer_id'] as String,
+      fromPeer: from, rustDeskSessionId: native);
+    if (context == null || context.classification == ExantasWorkContextClassification.pendingIdentity) {
+      if (row['refresh_error'] != null) await save(row, {'refresh_error': null});
+      return;
+    }
+    if (context.classification == ExantasWorkContextClassification.excluded) {
+      await save(row, {'decision': 'excluded', 'refresh_error': null});
+      return;
+    }
+    final selection = row['mobile_work'];
+    if (!context.isV2Bound && selection is Map && context.remoteSessionId != null) {
+      context = await service.claimWorkContext(workItemId: selection['work_item_id'] as String,
+        remoteSessionId: context.remoteSessionId!, expectedRevision: selection['revision'].toString(),
+        idempotencyKey: 'android_claim_${row['event_id']}',
+        expectedOfficeUserId: row['owner'] as String, expectedApiBase: row['api'] as String);
+    }
+    if (context.isV2Bound) {
+      if (selection is Map && context.workItemId != selection['work_item_id']) {
+        await save(row, {'office_review': 'conflict',
+          'refresh_error': 'Η συνεδρία ανήκει σε άλλη εργασία. Απαιτείται έλεγχος Office.'});
+        return;
+      }
+      await save(row, {'remote_session_id': context.remoteSessionId, 'work_item_id': context.workItemId});
+      final authoritative = await get('/support-workflow/items/${context.workItemId}', scope: row);
+      await _remember(row, authoritative);
+      if (authoritative['item']?['support_state'] == 'finalized' && authoritative['current_report']?['id'] != null &&
+          (authoritative['activities']?['sessions'] as List? ?? []).whereType<Map>().any((s) => s['id'] == context!.remoteSessionId)) {
+        await save(row, {'decision': 'completed', 'resolved_in_office_report': authoritative['current_report']['id'],
+          'resolved_operation': journal.queue.records[row['event_id']]?['financial_operation'], 'financial_operation': null});
+      }
+    }
+    if (row['refresh_error'] != null) await save(row, {'refresh_error': null});
   }
 
   /// Display/classification facts taken from Office only; written when changed.

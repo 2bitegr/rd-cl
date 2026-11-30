@@ -95,6 +95,17 @@ Map<String, dynamic> decodeExantasOfficeResponse(int statusCode, String body,
         throw Exception(
             'Το Office χρειάζεται ενημέρωση για υποστήριξη από Android. Η σύνδεσή σας διατηρείται.');
       }
+      const supportMessages = {
+        'Office login is required.': 'Απαιτείται είσοδος στο Office.',
+        'Office support workflow v2 is unavailable.': 'Η υποστήριξη Office δεν είναι διαθέσιμη αυτή τη στιγμή.',
+      };
+      final translated = details?['reason'] == 'companion_revoked'
+          ? 'Η σύνδεση τεχνικού ακυρώθηκε στο Office. Συνδεθείτε ξανά.'
+          : supportMessages[message];
+      if (translated != null) {
+        throw ExantasOfficeRejection(statusCode, code is String ? code : null,
+            translated, details: details);
+      }
       const nativeErrors = {
         'work_participant_required':
             'Δεν συμμετέχετε σε αυτή την εργασία. Ζητήστε από τον υπεύθυνο να σας προσθέσει στο Office.',

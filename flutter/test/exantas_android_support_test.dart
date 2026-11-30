@@ -1,3 +1,8 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/models/exantas_secure_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/models/exantas_android_support.dart';
 import 'package:flutter_hbb/models/exantas_companion_model.dart';
@@ -14,6 +19,7 @@ class MemoryJournal extends ExantasLifecycleOutbox {
 class OfficeFixture extends ExantasCompanionService {
   String actor = 'technician-a', role = 'technician';
   int claims = 0;
+  final lookedUp = <String>[];
   bool lost = false, applied = false, denied = false, completedInOffice = false;
   int posts = 0;
   Map<String, dynamic>? createdItem;
@@ -28,7 +34,11 @@ class OfficeFixture extends ExantasCompanionService {
     supportRole: role, policy: {}, officeUserId: actor);
   @override Future<List<Map<String, dynamic>>> pendingSessions({bool includeLegacyQueue = false, bool includeWorkflowSessions = false}) async => sessions;
   @override Future<ExantasWorkContext?> lookupWorkContext({required String peerId, required String fromPeer,
-    String? rustDeskSessionId, ExantasWorkflowCapabilities? capabilities}) async => context;
+    String? rustDeskSessionId, ExantasWorkflowCapabilities? capabilities}) async {
+    lookedUp.add(peerId);
+    if (peerId == 'temporary-failure') throw StateError('synthetic failure');
+    return context;
+  }
   @override Future<Map<String, dynamic>> androidOfficeRequest(String path, {Map<String, dynamic>? body, String? expectedOwner, String? expectedApi}) async {
     if (denied) throw StateError('revoked');
     if (body != null) { posts++; requests.add({...body}); }
@@ -58,6 +68,64 @@ Map<String, dynamic> row() => {'event_id': 'local-1', 'local_session': 'local-1'
   'api': 'https://office.invalid/api/v1', 'from_peer': 'phone', 'peer_id': 'target',
   'rustdesk_session_id': '18446744073709551615', 'work_item_id': 'work', 'remote_session_id': 'remote', 'decision': 'later'};
 void main() {
+  group('Android credential and journal recovery', () {
+    test('unreadable Android secret clears only its option and a replacement can be read', () async {
+      final options = {'companion': 'old-ciphertext', 'device': 'other-ciphertext'};
+      Future<String> read() => readExantasAndroidSecret(
+          storedValue: options['companion']!,
+          unprotect: (value) async {
+            if (value == 'old-ciphertext') throw PlatformException(code: 'office_secure_unreadable');
+            return 'synthetic-new-pairing';
+          },
+          clearIfUnchanged: (value) async {
+            if (options['companion'] == value) options.remove('companion');
+          });
+      expect(await read(), isEmpty);
+      expect(options, {'device': 'other-ciphertext'});
+      options['companion'] = 'new-ciphertext';
+      expect(await read(), 'synthetic-new-pairing');
+    });
+
+    test('a transient Keystore error preserves the current ciphertext', () async {
+      await expectLater(readExantasAndroidSecret(
+        storedValue: 'synthetic-retained-ciphertext',
+        unprotect: (_) async => throw PlatformException(code: 'office_secure_storage'),
+        clearIfUnchanged: (_) async => fail('transient failure must not clear credentials'),
+      ), throwsA(isA<PlatformException>()));
+    });
+
+    test('quarantines one corrupt file and retains both valid lifecycle entries', () async {
+      final root = await Directory.systemTemp.createTemp('lifecycle-audit');
+      addTearDown(() => root.delete(recursive: true));
+      final directory = await Directory('${root.path}/office-lifecycle').create();
+      for (final id in ['first', 'last']) {
+        await File('${directory.path}/$id.json').writeAsString(jsonEncode({'event_id': id}));
+      }
+      final bad = await File('${directory.path}/bad.json').writeAsBytes([255, 0]);
+      final outbox = ExantasLifecycleOutbox(supportDirectory: () async => root, unprotect: (s) async => s);
+      await outbox.load();
+      expect(outbox.queue.records.keys, unorderedEquals(['first', 'last']));
+      expect(await bad.exists(), false);
+      final saved = await Directory('${directory.path}/quarantine').list().single as File;
+      expect(await saved.readAsBytes(), [255, 0]);
+      expect(outbox.error, contains('καραντίνα'));
+    });
+
+    test('transient directory failures reset the lifecycle loading future', () async {
+      final root = await Directory.systemTemp.createTemp('lifecycle-retry');
+      addTearDown(() => root.delete(recursive: true));
+      var attempts = 0;
+      final outbox = ExantasLifecycleOutbox(supportDirectory: () async {
+        if (++attempts == 1) throw const FileSystemException('synthetic transient failure');
+        return root;
+      });
+      await expectLater(outbox.load(), throwsA(isA<FileSystemException>()));
+      await Future.wait([outbox.load(), outbox.load()]);
+      expect(attempts, 2);
+    });
+  });
+
+
   late MemoryJournal journal; late OfficeFixture office; late ExantasAndroidSupport support;
   setUp(() { journal = MemoryJournal(); office = OfficeFixture();
     support = ExantasAndroidSupport(service: office, journal: journal, sourcePeer: () async => 'phone');
@@ -153,7 +221,23 @@ void main() {
     journal.queue.records['local-1']!['mobile_work'] = {'work_item_id': 'work', 'revision': '3'};
     office.context = const ExantasWorkContext(classification: ExantasWorkContextClassification.bound,
       workItemId: 'foreign-work', workRevision: '4', remoteSessionId: 'remote', suppressLegacy: true);
-    await expectLater(support.refresh(), throwsStateError); expect(office.claims, 0); expect(office.posts, 0);
+    await support.refresh();
+    expect(journal.queue.records['local-1']!['office_review'], 'conflict');
+    expect(office.claims, 0);
+    expect(office.posts, 0);
+  });
+  test('conflict and failed lookups do not block a later valid session', () async {
+    journal.queue.records['local-1']!['office_review'] = 'conflict';
+    for (final peer in ['temporary-failure', 'working-target']) {
+      journal.queue.records[peer] = {...row(), 'event_id': peer, 'peer_id': peer};
+    }
+    office.context = const ExantasWorkContext(classification: ExantasWorkContextClassification.bound,
+      workItemId: 'work', workRevision: '4', remoteSessionId: 'remote', suppressLegacy: true);
+    await support.refresh();
+    expect(office.lookedUp, ['temporary-failure', 'working-target']);
+    expect(journal.queue.records['temporary-failure']!['refresh_error'], isNotEmpty);
+    expect(journal.queue.records['working-target']!['timing_verified'], true);
+    expect(office.posts, 0);
   });
   test('another technician journal remains retained and invisible to the current technician', () async {
     journal.queue.records['other'] = {...row(), 'event_id': 'other', 'owner': 'technician-b'};

@@ -90,6 +90,7 @@ class FvAttendance {
       this.lng,
       this.accuracyM,
       this.fixAt,
+      this.isMocked,
       this.gpsMissing = false,
       this.departureAt,
       List<FvPause>? pauses,
@@ -97,6 +98,7 @@ class FvAttendance {
       : pauses = pauses ?? [];
   DateTime? arrivalAt, fixAt, departureAt;
   double? lat, lng, accuracyM;
+  bool? isMocked;
   bool gpsMissing;
   List<FvPause> pauses;
   int clientRev;
@@ -112,6 +114,7 @@ class FvAttendance {
       lng: lng,
       accuracyM: accuracyM,
       fixAt: fixAt,
+      isMocked: isMocked,
       gpsMissing: gpsMissing,
       departureAt: departureAt,
       pauses: [...pauses],
@@ -128,6 +131,7 @@ class FvAttendance {
                 'lng': lng,
                 'accuracy_m': accuracyM,
                 'fix_at': fixAt == null ? null : fvIso(fixAt!),
+                if (isMocked != null) 'is_mocked': isMocked,
               },
         'departure_at': departureAt == null ? null : fvIso(departureAt!),
         'pauses': [for (final p in pauses) p.toJson()],
@@ -147,6 +151,7 @@ class FvAttendance {
         lng: a is Map ? _d(a['lng']) : null,
         accuracyM: a is Map ? _d(a['accuracy_m']) : null,
         fixAt: fvParseTime(a is Map ? a['fix_at'] : null),
+        isMocked: a is Map && a['is_mocked'] is bool ? a['is_mocked'] as bool : null,
         gpsMissing: j['gps_missing'] == true,
         departureAt: fvParseTime(j['departure_at']),
         pauses: [

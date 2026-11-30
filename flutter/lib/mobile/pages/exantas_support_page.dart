@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:io';
 import '../../common.dart' show gFFI;
 import 'package:image_picker/image_picker.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../models/exantas_android_support.dart';
@@ -27,11 +25,8 @@ import '../ui/exantas_theme.dart';
 import '../widgets/exantas_support_home_sections.dart';
 import '../widgets/exantas_work_screens.dart';
 import '../../models/exantas_office_work.dart';
-import '../../models/exantas_field_visit_api.dart';
 import '../../models/exantas_field_visit_photo.dart';
-import '../../models/exantas_field_visit_store.dart';
 import '../../models/exantas_field_visit_sync.dart';
-import '../../models/exantas_secure_store.dart';
 import '../widgets/exantas_field_visit_attendance.dart';
 import '../widgets/exantas_field_visit_equipment.dart';
 import '../widgets/exantas_field_visit_pending.dart';
@@ -43,7 +38,10 @@ enum ExantasSupportView { home, work }
 /// [view] on the same element, so Office state survives switching between them.
 class ExantasSupportPage extends StatefulWidget implements PageShape {
   const ExantasSupportPage(
-      {super.key, this.view = ExantasSupportView.home, this.onOpenWork});
+      {super.key, required this.fieldVisits, required this.refreshFieldVisits,
+      this.view = ExantasSupportView.home, this.onOpenWork});
+  final ExantasFieldVisitSync fieldVisits;
+  final VoidCallback refreshFieldVisits;
   final ExantasSupportView view;
   final VoidCallback? onOpenWork;
   @override
@@ -75,23 +73,7 @@ class _ExantasSupportPageState extends State<ExantasSupportPage>
   Set<String> favs = {};
   final connectFlight = ExantasSingleFlight();
 
-  // Δελτίο τεχνικού: offline-first store + sync, created once per page.
-  late final ExantasFieldVisitSync fvSync = ExantasFieldVisitSync(
-      store: ExantasFieldVisitStore(
-          directory: () async => Directory(
-              '${(await getApplicationSupportDirectory()).path}/office-field-visits'),
-          protect: (s) => const ExantasSecureStore().protectAsync(s),
-          unprotect: (s) => const ExantasSecureStore().unprotectAsync(s)),
-      api: ExantasFieldVisitApi(
-          get: (path, scope) => support.service.androidOfficeRequest(path,
-              expectedOwner: scope?.owner, expectedApi: scope?.api),
-          post: (path, body, scope) => support.service.androidOfficeRequest(path,
-              body: body, expectedOwner: scope?.owner, expectedApi: scope?.api)),
-      scope: () async {
-        final s = await support.service.loadStatus();
-        if (!s.technicianLoggedIn || s.officeUserId.isEmpty) return null;
-        return FvScope(s.officeUserId, s.apiBase);
-      });
+  ExantasFieldVisitSync get fvSync => widget.fieldVisits;
   late final FvEnv fvEnv = FvEnv(
       sync: fvSync,
       locate: fvLocateOnce,
@@ -106,8 +88,6 @@ class _ExantasSupportPageState extends State<ExantasSupportPage>
         if (optimized == null) return null;
         return (bytes: optimized.bytes, mediaType: optimized.mediaType);
       });
-  String? fvKey;
-  bool fvBusy = false;
   bool get fvOn => fvSync.enabled == true;
 
   @override
@@ -136,7 +116,6 @@ class _ExantasSupportPageState extends State<ExantasSupportPage>
   void dispose() {
     office.removeListener(recentChanged);
     fvSync.removeListener(recentChanged);
-    fvSync.dispose();
     office.dispose();
     gFFI.recentPeersModel.removeListener(recentChanged);
     timer?.cancel();
@@ -161,7 +140,7 @@ class _ExantasSupportPageState extends State<ExantasSupportPage>
     try {
       await action();
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) setState(() => error = describeOfficeError(e));
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -194,13 +173,11 @@ class _ExantasSupportPageState extends State<ExantasSupportPage>
       }
     }
     status = next;
+    widget.refreshFieldVisits();
     if (!next.technicianLoggedIn) {
       office.reset();
-      fvKey = null;
-      unawaited(fvSync.reset());
       return;
     }
-    unawaited(fvTick());
     try {
       await support.refresh();
     } finally {
@@ -213,30 +190,6 @@ class _ExantasSupportPageState extends State<ExantasSupportPage>
       favs = {};
     }
     if (widget.view == ExantasSupportView.work) loadSection(workSection);
-  }
-
-  /// Field visits: load local files for this Office session, detect the
-  /// feature once, refresh config and sync (never blocks the Office refresh).
-  Future<void> fvTick() async {
-    if (!Platform.isAndroid || fvBusy) return;
-    fvBusy = true;
-    try {
-      final key = '${status?.officeUserId}|${status?.apiBase}';
-      if (fvKey != key) {
-        fvKey = key;
-        await fvSync.reset();
-        await fvSync.load();
-      }
-      if (fvSync.enabled == null) await fvSync.detectFeature();
-      if (fvSync.enabled == true) {
-        await fvSync.refreshConfig();
-        await fvSync.sync();
-      }
-    } catch (_) {
-      // Surfaced through fvSync.lastError / the pending list; never fatal here.
-    } finally {
-      fvBusy = false;
-    }
   }
 
   void loadSection(ExantasWorkSection section) {
@@ -670,7 +623,16 @@ class _ExantasSupportPageState extends State<ExantasSupportPage>
         await run(refresh);
       },
       logoutLegacy: () =>
-          gFFI.userModel.logOut(requireServerConfirmation: true));
+          gFFI.userModel.logOut(requireServerConfirmation: true),
+      logoutWarning: () async {
+        final sessions = pendingItems.length;
+        final visits = fvSync.unsyncedCount;
+        if (sessions + visits == 0) return null;
+        return [
+          if (sessions > 0) 'Εκκρεμείς συνεδρίες: $sessions.',
+          if (visits > 0) 'Δελτία που δεν έχουν σταλεί: $visits.',
+        ].join('\n');
+      });
 
   Future<void> openAccount() async {
     await showExSheet<void>(
@@ -869,7 +831,7 @@ class _ExantasSupportPageState extends State<ExantasSupportPage>
         controller: manual,
         searchController: search,
         devices: recent,
-        pendingCount: pendingItems.length,
+        pendingCount: pendingItems.length + fvSync.unsyncedCount,
         pendingSummary: pendingSummary(pendingItems),
         pinnedIds: favs,
         onTogglePin: (id) => unawaited(toggleFavorite(id)),

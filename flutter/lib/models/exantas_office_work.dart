@@ -129,12 +129,44 @@ bool isOfflineError(Object e) =>
     e is TimeoutException ||
     e.runtimeType.toString() == 'ClientException';
 
+/// Office/client messages that can reach the technician in English.
+const Map<String, String> _greekOfficeMessages = {
+  'Invalid email or password.': 'Λάθος email ή κωδικός Office.',
+  'Too many login attempts.':
+      'Πολλές προσπάθειες σύνδεσης. Δοκιμάστε ξανά σε λίγα λεπτά.',
+  'Email and password are required.': 'Συμπληρώστε email και κωδικό Office.',
+  'RustDesk ID is not ready yet.':
+      'Το RustDesk ID δεν είναι έτοιμο ακόμη. Δοκιμάστε ξανά σε λίγο.',
+  'Office login did not return a token.':
+      'Το Office δεν ολοκλήρωσε τη σύνδεση. Δοκιμάστε ξανά.',
+  'Office did not return a companion token.':
+      'Το Office δεν ολοκλήρωσε τη σύνδεση. Δοκιμάστε ξανά.',
+  'Invalid admin session.': 'Η σύνδεση με το Office έληξε. Συνδεθείτε ξανά.',
+  'Missing bearer token.': 'Η σύνδεση με το Office έληξε. Συνδεθείτε ξανά.',
+  'Office login is required.': 'Συνδεθείτε πρώτα στο Office.',
+  'Office support workflow v2 is unavailable.':
+      'Η λειτουργία εργασιών δεν είναι ενεργή στο Office.',
+};
+
+final _errorPrefix = RegExp(
+    r'^(Exception|Bad state|StateError|FormatException|TimeoutException'
+    r'|HttpException|ClientException)(\([^)]*\))?:\s*',
+    multiLine: true);
+
+/// One user-facing (Greek) text for any Office/client error, without Dart
+/// exception prefixes. Multi-line texts are cleaned line by line.
 String describeOfficeError(Object e) {
   if (isOfflineError(e)) {
     return 'Δεν υπάρχει σύνδεση με το Office. Δοκιμάστε ξανά.';
   }
-  return e.toString().replaceFirst(RegExp(r'^(Exception|Bad state):\s*'), '');
+  return cleanOfficeErrorText(e.toString());
 }
+
+String cleanOfficeErrorText(String raw) => raw
+    .replaceAll(_errorPrefix, '')
+    .split('\n')
+    .map((line) => _greekOfficeMessages[line.trim()] ?? line)
+    .join('\n');
 
 @immutable
 class WorkDevice {

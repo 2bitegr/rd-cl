@@ -167,7 +167,7 @@ class UserModel {
                 'uuid': await bind.mainGetUuid(),
               }),
               headers: authHeaders)
-          .timeout(Duration(seconds: 2));
+          .timeout(Duration(seconds: requireServerConfirmation ? 12 : 2));
       if (requireServerConfirmation &&
           !legacyLogoutConfirmed(response.statusCode, decode_http_response(response))) {
         throw StateError('Η αποσύνδεση RustDesk δεν επιβεβαιώθηκε από τον server.');

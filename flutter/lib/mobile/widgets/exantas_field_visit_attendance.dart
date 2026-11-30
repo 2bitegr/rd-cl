@@ -29,27 +29,39 @@ class FvEnv {
   final DateTime Function() now;
 }
 
-/// Location is requested only here, at arrival. Any failure returns null.
-/// Uses the Android implementation directly (geolocator_android registers
-/// itself as the platform instance), so desktop builds carry no location
-/// plugin: geolocator_windows downloads NuGet/CppWinRT at configure time.
-Future<FvFix?> fvLocateOnce() async {
+enum FvLocationSettings implements Exception { app, location }
+
+/// Location is requested only at arrival. Desktop stays free of GPS plugins.
+Future<FvFix?> fvLocateOnce({GeolocatorPlatform? platform, DateTime Function()? now}) async {
+  final geo = platform ?? GeolocatorPlatform.instance;
   try {
-    final geo = GeolocatorPlatform.instance;
-    if (!await geo.isLocationServiceEnabled()) return null;
+    if (!await geo.isLocationServiceEnabled()) throw FvLocationSettings.location;
     var permission = await geo.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await geo.requestPermission();
     }
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
-      return null;
+    if (permission == LocationPermission.deniedForever) throw FvLocationSettings.app;
+    if (permission != LocationPermission.always &&
+        permission != LocationPermission.whileInUse) return null;
+
+    Position? position;
+    try {
+      position = await geo.getCurrentPosition(
+          locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              timeLimit: Duration(seconds: 15)));
+    } on TimeoutException {
+      position = await geo.getLastKnownPosition().timeout(const Duration(seconds: 2));
+      if (position != null) {
+        final age = (now ?? DateTime.now)().difference(position.timestamp);
+        // A previous visit or future-dated sample is not an arrival fix.
+        if (age.isNegative || age > const Duration(minutes: 2)) position = null;
+      }
     }
-    final p = await geo.getCurrentPosition(
-        locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 15)));
-    return FvFix(p.latitude, p.longitude, p.accuracy, p.timestamp);
+    if (position == null) return null;
+    return FvFix(position.latitude, position.longitude, position.accuracy, position.timestamp, isMocked: position.isMocked);
+  } on FvLocationSettings {
+    rethrow;
   } catch (_) {
     return null;
   }
@@ -79,6 +91,22 @@ class FvAttendancePanel extends StatefulWidget {
 class _FvAttendancePanelState extends State<FvAttendancePanel> {
   bool busy = false;
   String? error;
+  FvLocationSettings? locationSettings;
+
+  Future<void> _arrive(FieldVisit visit) async {
+    final env = widget.env;
+    final pressedAt = env.now();
+    FvFix? fix;
+    try {
+      fix = await env.locate();
+    } on FvLocationSettings catch (settings) {
+      if (mounted) setState(() => locationSettings = settings);
+    }
+    if (!identical(env.sync.visit(visit.id), visit)) {
+      throw StateError('Η επίσκεψη ή η σύνδεση Office άλλαξε.');
+    }
+    await env.sync.arrive(visit.id, fix: fix, at: pressedAt);
+  }
 
   Future<void> _run(Future<void> Function() action) async {
     if (busy) return;
@@ -108,6 +136,7 @@ class _FvAttendancePanelState extends State<FvAttendancePanel> {
           final t = context.ex;
           final text = Theme.of(context).textTheme;
           final now = widget.env.now();
+          final awaitingDeparture = v.localStatus == FvLocalStatus.awaiting;
           final locked = v.localStatus != FvLocalStatus.draft && v.localStatus != FvLocalStatus.awaiting;
           return ExCard(
               key: const ValueKey('fv-attendance'),
@@ -128,20 +157,40 @@ class _FvAttendancePanelState extends State<FvAttendancePanel> {
                     if (a.gpsMissing) const ExStatusPill(FvStrings.noGps, status: ExStatus.warning, icon: Icons.location_off_outlined),
                     Text(FvStrings.workedMinutes(fvFormatMinutes(a.workedMinutes(now))), style: text.bodyMedium),
                   ]),
+                for (final warning in v.warnings.where(const {
+                  'technician_overlap', 'clock_skew_suspected', 'gps_fix_outside_arrival',
+                }.contains))
+                  Text(FvStrings.errorFor(warning),
+                      style: text.bodySmall?.copyWith(color: t.warning)),
                 if (error != null) ...[
                   const SizedBox(height: ExantasTokens.space2),
                   Text(error!, key: const ValueKey('fv-attendance-error'), style: text.bodySmall?.copyWith(color: t.danger)),
                 ],
                 const SizedBox(height: ExantasTokens.space3),
                 Wrap(spacing: ExantasTokens.space2, runSpacing: ExantasTokens.space2, children: [
-                  if (!a.arrived && widget.showArrival && !locked)
+                  if (!a.arrived && widget.showArrival && !locked && !awaitingDeparture)
                     FilledButton.icon(
                         key: const ValueKey('fv-arrive'),
-                        onPressed: busy ? null : () => _run(() async => sync.arrive(v.id, fix: await widget.env.locate())),
+                        onPressed: busy ? null : () => _run(() => _arrive(v)),
                         icon: const Icon(Icons.place_outlined),
                         label: const Text(FvStrings.arrive)),
-                  if (a.isOpen && !locked) ...[
+                  if (locationSettings != null)
                     OutlinedButton.icon(
+                      onPressed: busy ? null : () async {
+                        final geo = GeolocatorPlatform.instance;
+                        if (locationSettings == FvLocationSettings.app) {
+                          await geo.openAppSettings();
+                        } else {
+                          await geo.openLocationSettings();
+                        }
+                      },
+                      icon: const Icon(Icons.settings_outlined),
+                      label: Text(locationSettings == FvLocationSettings.app
+                          ? 'Ρυθμίσεις άδειας τοποθεσίας'
+                          : 'Ενεργοποίηση τοποθεσίας'),
+                    ),
+                  if (a.isOpen && !locked) ...[
+                    if (!awaitingDeparture) OutlinedButton.icon(
                         key: const ValueKey('fv-pause'),
                         onPressed: busy ? null : () => _run(() => a.onPause ? sync.endPause(v.id) : sync.startPause(v.id)),
                         icon: Icon(a.onPause ? Icons.play_arrow_rounded : Icons.pause_rounded),

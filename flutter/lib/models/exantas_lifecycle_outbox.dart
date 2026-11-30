@@ -1,6 +1,7 @@
 import 'exantas_launch_ticket.dart';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 import 'exantas_companion_model.dart';
@@ -11,7 +12,15 @@ import 'platform_model.dart';
 
 // Main-window owned, separate from report text and v1/v2 suppression markers.
 class ExantasLifecycleOutbox {
+  ExantasLifecycleOutbox({
+    Future<Directory> Function()? supportDirectory,
+    Future<String> Function(String)? unprotect,
+  })  : _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
+        _unprotect = unprotect ?? _store.unprotectAsync;
+
   static final instance = ExantasLifecycleOutbox();
+  final Future<Directory> Function() _supportDirectory;
+  final Future<String> Function(String) _unprotect;
   final _service = ExantasCompanionService();
   static const _store = ExantasSecureStore();
   Directory? _directory;
@@ -22,18 +31,58 @@ class ExantasLifecycleOutbox {
   // Explicit current mobile selection; copied into the existing encrypted
   // journal only when the native client reports an actual peer_info event.
   Map<String, dynamic>? mobileWork;
-  String? get error => _captureError ?? queue.error;
+  String? _loadWarning;
+  String? get error => _captureError ?? _loadWarning ?? queue.error;
 
-  Future<void> load() => _loading ??= _load();
-  Future<void> _load() async {
-    final root = await getApplicationSupportDirectory();
-    _directory = await Directory('${root.path}/office-lifecycle').create(recursive: true);
-    await for (final entry in _directory!.list()) {
-      if (entry is File && entry.path.endsWith('.json')) {
-        final row = (jsonDecode(await _store.unprotectAsync(await entry.readAsString())) as Map).cast<String, dynamic>();
-        queue.records[row['event_id'] as String] = row;
+  Future<void> load() => _loading ??= _load().then((retry) {
+        if (retry) _loading = null;
+      }).catchError((Object error, StackTrace stack) {
+        _loading = null;
+        Error.throwWithStackTrace(error, stack);
+      });
+
+  Future<bool> _load() async {
+    final root = await _supportDirectory();
+    final directory = await Directory('${root.path}/office-lifecycle').create(recursive: true);
+    final quarantine = Directory('${directory.path}/quarantine');
+    const warning = 'Ένα αρχείο της ουράς λήξεων Office δεν διαβάστηκε. Διατηρήθηκε σε καραντίνα.';
+    var quarantined = await quarantine.exists() && !await quarantine.list().isEmpty;
+    final records = <String, Map<String, dynamic>>{};
+    var retry = false;
+    await for (final entry in directory.list()) {
+      if (entry is! File || !entry.path.endsWith('.json')) continue;
+      try {
+        final bytes = await entry.readAsBytes();
+        try {
+          final row = jsonDecode(await _unprotect(utf8.decode(bytes)));
+          if (row is! Map<String, dynamic> || row['event_id'] is! String ||
+              entry.uri.pathSegments.last != "${row['event_id']}.json") {
+            throw const FormatException('Invalid lifecycle record.');
+          }
+          records[row['event_id'] as String] = row;
+        } catch (error) {
+          if (error is FileSystemException || error is StateError ||
+              (error is PlatformException && error.code != 'office_secure_unreadable')) {
+            retry = true;
+            continue;
+          }
+          await quarantine.create();
+          await entry.rename('${quarantine.path}/${Uuid().v4()}-${entry.uri.pathSegments.last}');
+          quarantined = true;
+        }
+      } on FileSystemException {
+        // A transient filesystem error keeps the file in place for a retry.
+        retry = true;
       }
     }
+    _directory = directory;
+    for (final record in records.entries) {
+      queue.records.putIfAbsent(record.key, () => record.value);
+    }
+    _loadWarning = retry
+        ? 'Μερικά αρχεία της ουράς λήξεων Office δεν διαβάστηκαν. Θα γίνει νέος έλεγχος.'
+        : quarantined ? warning : null;
+    return retry;
   }
   Future<void> _save(Map<String, dynamic> row) async {
     final id = row['event_id'] as String;

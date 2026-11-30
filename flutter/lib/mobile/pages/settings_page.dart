@@ -694,14 +694,15 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final settings = ExSettingsList(
       sections: [
         customClientSection,
-        if (!bind.isDisableAccount())
+        // Android technicians sign in once, with Office (Exantas Support).
+        if (!bind.isDisableAccount() && !isAndroid)
           ExSettingsSection(
             title: Text(translate('Account')),
             tiles: [
               ExSettingsTile(
                 title: Obx(() => Text(gFFI.userModel.userName.value.isEmpty
                     ? translate('Login')
-                    : '${ExStrings.officeLogout} (${gFFI.userModel.accountLabelWithHandle})')),
+                    : '${translate('Logout')} (${gFFI.userModel.accountLabelWithHandle})')),
                 leading: Obx(() {
                   final avatar = bind.mainResolveAvatarUrl(
                       avatar: gFFI.userModel.avatar.value);
@@ -844,7 +845,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               title: Text(translate('note-at-conn-end-tip')),
               initialValue: _allowAskForNoteAtEndOfConnection,
               onToggle: (v) async {
-                if (v && !gFFI.userModel.isLogin) {
+                if (v && !isAndroid && !gFFI.userModel.isLogin) {
                   final res = await loginDialog();
                   if (res != true) return;
                 }

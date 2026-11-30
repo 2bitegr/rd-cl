@@ -44,8 +44,9 @@ class PeerTabModel with ChangeNotifier {
     true,
     true,
     !isWeb && bind.mainGetLocalOption(key: "disable-discovery-panel") != "Y",
-    !(bind.isDisableAb() || bind.isDisableAccount()),
-    !(bind.isDisableGroupPanel() || bind.isDisableAccount()),
+    // Android: Office provides the device list; no separate RustDesk account.
+    !(isAndroid || bind.isDisableAb() || bind.isDisableAccount()),
+    !(isAndroid || bind.isDisableGroupPanel() || bind.isDisableAccount()),
     isWindows,
   ]);
   final List<bool> _isVisible = List.filled(maxTabCount, true, growable: false);

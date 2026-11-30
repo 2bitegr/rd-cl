@@ -27,14 +27,20 @@ class ExAppLockController with WidgetsBindingObserver {
   ExAppLockController({
     required this.isEnabled,
     required this.authenticate,
+    Duration Function()? elapsed,
     DateTime Function()? now,
     this.timeout = const Duration(minutes: 5),
-  })  : _now = now ?? DateTime.now,
+  })  : _elapsed = elapsed ?? (() => _clock.elapsed),
+        _now = now ?? DateTime.now,
         locked = ValueNotifier<bool>(isEnabled());
 
   final bool Function() isEnabled;
   final Future<ExAuthResult> Function() authenticate;
   final Duration timeout;
+  static final _clock = Stopwatch()..start();
+  final Duration Function() _elapsed;
+  // The monotonic clock stops in Android deep sleep and the wall clock can be
+  // set back by the user, so either one passing the timeout locks the app.
   final DateTime Function() _now;
 
   /// True while the lock screen must cover the app. Starts true on a cold
@@ -46,7 +52,8 @@ class ExAppLockController with WidgetsBindingObserver {
       ValueNotifier<ExAuthResult?>(null);
 
   bool _busy = false;
-  DateTime? _backgroundedAt;
+  Duration? _backgroundedAt;
+  DateTime? _backgroundedWallAt;
 
   bool get busy => _busy;
 
@@ -83,6 +90,7 @@ class ExAppLockController with WidgetsBindingObserver {
       _busy = false;
       // The system prompt itself pauses/resumes the app; start timing fresh.
       _backgroundedAt = null;
+      _backgroundedWallAt = null;
     }
   }
 
@@ -92,14 +100,18 @@ class ExAppLockController with WidgetsBindingObserver {
     switch (state) {
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
-        _backgroundedAt ??= _now();
+        _backgroundedAt ??= _elapsed();
+        _backgroundedWallAt ??= _now();
       case AppLifecycleState.resumed:
         final since = _backgroundedAt;
+        final wallSince = _backgroundedWallAt;
         _backgroundedAt = null;
-        if (since != null &&
-            isEnabled() &&
-            !locked.value &&
-            _now().difference(since) >= timeout) {
+        _backgroundedWallAt = null;
+        final wall = wallSince == null ? null : _now().difference(wallSince);
+        final expired = since != null &&
+            (_elapsed() - since >= timeout ||
+                (wall != null && (wall >= timeout || wall.isNegative)));
+        if (expired && isEnabled() && !locked.value) {
           locked.value = true;
           unlock();
         }

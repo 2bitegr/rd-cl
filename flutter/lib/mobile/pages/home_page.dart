@@ -1,10 +1,19 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/mobile/pages/server_page.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
 import 'package:get/get.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../common.dart';
 import '../../common/widgets/chat_page.dart';
+import '../../models/exantas_companion_model.dart';
+import '../../models/exantas_field_visit_api.dart';
+import '../../models/exantas_field_visit_store.dart';
+import '../../models/exantas_field_visit_sync.dart';
+import '../../models/exantas_secure_store.dart';
 import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
 import '../ui/exantas_strings.dart';
@@ -27,12 +36,32 @@ class HomePage extends StatefulWidget {
   HomePageState createState() => HomePageState();
 }
 
-class HomePageState extends State<HomePage> {
+class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   var _selectedIndex = 0;
   int get selectedIndex => _selectedIndex;
   final List<PageShape> _pages = [];
   List<HomeDestination> _destinations = [];
   ChatPage? _chatPage;
+  final _fieldVisitOffice = ExantasCompanionService();
+  late final _fieldVisits = ExantasFieldVisitSync(
+    store: ExantasFieldVisitStore(
+      directory: () async => Directory(
+          '${(await getApplicationSupportDirectory()).path}/office-field-visits'),
+      protect: const ExantasSecureStore().protectAsync,
+      unprotect: const ExantasSecureStore().unprotectAsync,
+    ),
+    api: ExantasFieldVisitApi(
+      get: (path, scope) => _fieldVisitOffice.androidOfficeRequest(path,
+          expectedOwner: scope?.owner, expectedApi: scope?.api),
+      post: (path, body, scope) => _fieldVisitOffice.androidOfficeRequest(path,
+          body: body, expectedOwner: scope?.owner, expectedApi: scope?.api),
+    ),
+    scope: _fieldVisitScope,
+  );
+  Timer? _fieldVisitTimer;
+  FvScope? _loadedFieldVisitScope;
+  bool _fieldVisitTickRunning = false;
+
   // Chat is no longer a root tab: it is a sub-view of the Share destination.
   bool _chatOpen = false;
   bool get isChatPageCurrentTab => isAndroid
@@ -49,7 +78,66 @@ class HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     initPages();
+    if (isAndroid) {
+      WidgetsBinding.instance.addObserver(this);
+      _fieldVisitTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+          unawaited(_tickFieldVisits());
+        }
+      });
+      unawaited(_tickFieldVisits());
+    }
   }
+
+  @override
+  void dispose() {
+    if (isAndroid) {
+      _fieldVisitTimer?.cancel();
+      WidgetsBinding.instance.removeObserver(this);
+      _fieldVisits.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_tickFieldVisits());
+  }
+
+  Future<FvScope?> _fieldVisitScope() async {
+    final s = await _fieldVisitOffice.loadStatus();
+    if (!s.technicianLoggedIn || s.officeUserId.isEmpty) return null;
+    return FvScope(s.officeUserId, s.apiBase);
+  }
+
+  Future<void> _tickFieldVisits({bool refreshConfig = false}) async {
+    if (!isAndroid || !mounted || _fieldVisitTickRunning) return;
+    _fieldVisitTickRunning = true;
+    try {
+      final scope = await _fieldVisitScope();
+      if (!mounted) return;
+      final accountChanged = _loadedFieldVisitScope != scope;
+      if (accountChanged) {
+        await _fieldVisits.reset();
+        _loadedFieldVisitScope = null;
+        if (scope == null) return;
+        await _fieldVisits.load();
+        _loadedFieldVisitScope = scope;
+      }
+      if (scope == null || !mounted) return;
+      final detecting = _fieldVisits.enabled == null;
+      if (detecting) await _fieldVisits.detectFeature();
+      if (_fieldVisits.enabled != true || !mounted) return;
+      if (detecting || refreshConfig) await _fieldVisits.refreshConfig();
+      if (mounted) await _fieldVisits.sync();
+    } catch (e) {
+      if (mounted) _fieldVisits.recordSyncError(e);
+    } finally {
+      _fieldVisitTickRunning = false;
+    }
+  }
+
+  void _refreshFieldVisits() => unawaited(_tickFieldVisits(refreshConfig: true));
 
   void initPages() {
     _pages.clear();
@@ -62,11 +150,13 @@ class HomePageState extends State<HomePage> {
       switch (d) {
         case HomeDestination.home:
           _pages.add(ExantasSupportPage(
-              view: ExantasSupportView.home, onOpenWork: _openWork));
+              view: ExantasSupportView.home, onOpenWork: _openWork,
+              fieldVisits: _fieldVisits, refreshFieldVisits: _refreshFieldVisits));
           break;
         case HomeDestination.work:
           _pages.add(ExantasSupportPage(
-              view: ExantasSupportView.work, onOpenWork: _openWork));
+              view: ExantasSupportView.work, onOpenWork: _openWork,
+              fieldVisits: _fieldVisits, refreshFieldVisits: _refreshFieldVisits));
           break;
         case HomeDestination.connection:
           _pages.add(ConnectionPage(appBarActions: []));

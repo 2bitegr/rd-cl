@@ -55,6 +55,15 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "exantas.app.window").setMethodCallHandler { call, result ->
+            if (call.method != "setSecure") {
+                result.notImplemented()
+            } else {
+                if (call.arguments == true) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                result.success(null)
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "exantas.office.secure").setMethodCallHandler { call, result ->
             try {
                 val value = call.arguments as? String ?: throw IllegalArgumentException()
@@ -63,6 +72,8 @@ class MainActivity : FlutterFragmentActivity() {
                     "unprotect" -> result.success(OfficeSecureStore.unprotect(value))
                     else -> result.notImplemented()
                 }
+            } catch (_: OfficeSecureStore.Unreadable) {
+                result.error("office_secure_unreadable", "Το αποθηκευμένο μυστικό Office δεν διαβάζεται.", null)
             } catch (_: Exception) {
                 result.error("office_secure_storage", "Η ασφαλής αποθήκευση Office δεν είναι διαθέσιμη.", null)
             }

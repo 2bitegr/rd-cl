@@ -286,6 +286,9 @@ class _FvSummaryPageState extends State<FvSummaryPage> {
                             if ('${charge['discount_minor']}' != '0') _line(context, FvStrings.discountLine('${((int.tryParse('${charge['discount_bps']}') ?? 0) ~/ 100)}'), '−${fvMoneyText(charge['discount_minor']).replaceFirst('−', '')}'),
                             const Divider(),
                             _line(context, FvStrings.netValue, fvMoneyText(charge['net_minor']), bold: true, key: const ValueKey('fv-preview-net')),
+                            if ((preview?['warnings'] as List? ?? const []).contains('technician_overlap'))
+                              Text(FvStrings.errorFor('technician_overlap'),
+                                  style: text.bodySmall?.copyWith(color: t.warning)),
                             Text(FvStrings.previewDisclaimer, style: text.bodySmall?.copyWith(color: t.textSecondary)),
                           ],
                           const SizedBox(height: ExantasTokens.space2),

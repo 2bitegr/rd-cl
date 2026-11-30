@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../models/exantas_field_visit.dart';
+import '../../models/exantas_office_work.dart' show cleanOfficeErrorText;
 import '../../models/exantas_field_visit_sync.dart';
 import '../ui/ex_card.dart';
 import '../ui/ex_empty_state.dart';
@@ -103,7 +104,13 @@ class FvTodayPanel extends StatelessWidget {
           else
             for (final v in list) FvVisitCard(visit: v, onTap: () => openFvVisit(context, env, v.id)),
           if (env.sync.lastOffline)
-            Padding(padding: const EdgeInsets.only(top: ExantasTokens.space1), child: Text(FvStrings.offlineWorking, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: t.textSecondary))),
+            Padding(padding: const EdgeInsets.only(top: ExantasTokens.space1), child: Text(FvStrings.offlineWorking, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: t.textSecondary)))
+          else if (env.sync.lastError != null)
+            Padding(
+                key: const ValueKey('fv-sync-error'),
+                padding: const EdgeInsets.only(top: ExantasTokens.space1),
+                child: Text('Ο συγχρονισμός δελτίων απέτυχε: ${cleanOfficeErrorText(env.sync.lastError!)}',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: t.danger))),
           const SizedBox(height: ExantasTokens.space3),
         ]);
       });

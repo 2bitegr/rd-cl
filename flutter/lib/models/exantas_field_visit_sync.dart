@@ -14,9 +14,10 @@ import 'exantas_office_response.dart';
 
 /// One GPS fix taken at arrival.
 class FvFix {
-  const FvFix(this.lat, this.lng, this.accuracyM, this.at);
+  const FvFix(this.lat, this.lng, this.accuracyM, this.at, {this.isMocked});
   final double lat, lng, accuracyM;
   final DateTime at;
+  final bool? isMocked;
 }
 
 /// Uploads photo bytes to the signed storage URL returned by Office.
@@ -552,6 +553,7 @@ class ExantasFieldVisitSync extends ChangeNotifier {
             ..lng = before.lng
             ..accuracyM = before.accuracyM
             ..fixAt = before.fixAt
+            ..isMocked = before.isMocked
             ..gpsMissing = before.gpsMissing
             ..departureAt = before.departureAt
             ..pauses = before.pauses
@@ -564,28 +566,33 @@ class ExantasFieldVisitSync extends ChangeNotifier {
       });
 
   /// Arrival: one fix taken by the caller (null = GPS failed: still recorded).
-  Future<void> arrive(String id, {FvFix? fix}) async {
+  Future<void> arrive(String id, {FvFix? fix, DateTime? at}) async {
+    final arrivalAt = (at ?? now()).toUtc();
     final v = _visits[id];
     if (v != null && v.status == 'scheduled' && v.serverKnown) await startScheduled(id);
-    return _arrive(id, fix: fix);
+    return _arrive(id, fix: fix, at: arrivalAt);
   }
 
-  Future<void> _arrive(String id, {FvFix? fix}) => _attendanceChange(id, (a, t) {
+  Future<void> _arrive(String id, {FvFix? fix, DateTime? at}) => _attendanceChange(id, (a, t) {
+        if (_require(id).localStatus == FvLocalStatus.awaiting) throw StateError('visit_departure_only');
         if (a.arrived) throw StateError('already_arrived');
-        a.arrivalAt = t;
+        a.arrivalAt = at ?? t;
         a.lat = fix?.lat;
         a.lng = fix?.lng;
         a.accuracyM = fix?.accuracyM;
         a.fixAt = fix?.at;
+        a.isMocked = fix?.isMocked;
         a.gpsMissing = fix == null;
       });
 
   Future<void> startPause(String id) => _attendanceChange(id, (a, t) {
+        if (_require(id).localStatus == FvLocalStatus.awaiting) throw StateError('visit_departure_only');
         if (!a.isOpen || a.onPause) throw StateError('pause_invalid');
         a.pauses = [...a.pauses, FvPause(t)];
       });
 
   Future<void> endPause(String id) => _attendanceChange(id, (a, t) {
+        if (_require(id).localStatus == FvLocalStatus.awaiting) throw StateError('visit_departure_only');
         if (!a.onPause) throw StateError('pause_invalid');
         a.pauses = [...a.pauses.sublist(0, a.pauses.length - 1), a.pauses.last.withEnd(t)];
       });
@@ -835,19 +842,25 @@ class ExantasFieldVisitSync extends ChangeNotifier {
     try {
       final s = _scope = await scope();
       if (s == null) return;
-      await Future.wait([for (final v in List.of(_visits.values)) if (v.ops.isNotEmpty) _processVisit(v, force)]);
+      await Future.wait([for (final v in List.of(_visits.values)) if (v.ops.isNotEmpty && fvBelongsToScope(v, s.owner, s.api)) _processVisit(v, force)]);
       lastOffline = false;
       lastError = null;
       try {
         await pull();
       } catch (e) {
         lastOffline = fvIsOfflineError(e);
-        if (!lastOffline && !fvIsFeatureOff(e)) lastError = e.toString();
+        if (!lastOffline) lastError = e.toString();
       }
     } catch (e) {
       lastOffline = fvIsOfflineError(e);
       lastError = e.toString();
     }
+    _notify();
+  }
+
+  void recordSyncError(Object error) {
+    lastOffline = fvIsOfflineError(error);
+    lastError = error.toString();
     _notify();
   }
 
@@ -1093,10 +1106,10 @@ class ExantasFieldVisitSync extends ChangeNotifier {
     final s = _scope ??= await scope();
     if (s == null) return;
     final meta = await store.readMeta('pull');
-    var since = meta != null && meta['owner'] == s.owner && meta['api'] == s.api ? meta['server_time'] as String? : null;
+    final since = meta != null && meta['owner'] == s.owner && meta['api'] == s.api ? meta['server_time'] as String? : null;
     String? firstServerTime;
     var page = 1;
-    final changed = <String>[];
+    final changed = <String>{};
     while (true) {
       final r = await api.list(updatedSince: since, page: page, scope: s);
       firstServerTime ??= r.serverTime;
@@ -1108,11 +1121,24 @@ class ExantasFieldVisitSync extends ChangeNotifier {
         final localRev = BigInt.tryParse(local?.serverRevision ?? '');
         if (local == null || localRev == null || (remoteRev != null && remoteRev > localRev)) changed.add(id);
       }
-      if (r.nextPage == null || page > 50) break;
-      page = r.nextPage!;
+      final nextPage = r.nextPage;
+      if (nextPage == null) break;
+      if (nextPage != page + 1) throw StateError('Μη έγκυρη σελίδα επισκέψεων Office.');
+      page = nextPage;
     }
+    Object? detailError;
+    StackTrace? detailStack;
     for (final id in changed) {
-      final dto = await api.getVisit(id, s);
+      final Map<String, dynamic> dto;
+      try {
+        dto = await api.getVisit(id, s);
+        if (dto['id'] != id) throw StateError('Το Office επέστρεψε άλλη επίσκεψη.');
+      } catch (error, stack) {
+        detailError ??= error;
+        detailStack ??= stack;
+        continue;
+      }
+      if (_scope != s) return;
       await _lock(id, () async {
         var v = _visits[id];
         if (v == null) {
@@ -1127,7 +1153,8 @@ class ExantasFieldVisitSync extends ChangeNotifier {
         await _commit(v);
       });
     }
-    if (firstServerTime != null) {
+    if (detailError != null) Error.throwWithStackTrace(detailError, detailStack!);
+    if (_scope == s && firstServerTime != null) {
       await store.writeMeta('pull', {'owner': s.owner, 'api': s.api, 'server_time': firstServerTime});
     }
   }

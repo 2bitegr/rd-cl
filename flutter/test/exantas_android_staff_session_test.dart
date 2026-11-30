@@ -1,9 +1,31 @@
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/models/exantas_native_auth.dart';
+import 'package:flutter_hbb/models/exantas_workflow_http_policy.dart';
 const identity = ExantasNativeIdentity('https://office.invalid/api/v1','actor','paired-secret','phone');
 Map<String,dynamic> grant() => {'status':'ok','contract_version':1,'office_user_id':'actor','pairing_id':'pair',
   'peer_id':'phone','access_token':'synthetic-support-grant','expires_at':1300};
 void main() {
+  for (final skew in [-120, 200, 400]) {
+    test('Office issuing clock handles device skew of ${skew}s', () {
+      final claims = base64Url.encode(utf8.encode(jsonEncode({
+        'token_type': 'rustdesk_companion_staff', 'iat': 1000, 'exp': 1300,
+        'office_user_id': 'actor', 'pairing_id': 'pair', 'peer_id': 'phone',
+      })));
+      final token = 'header.$claims.signature';
+      final now = 1000 + skew;
+      final lease = validateOfficeStaffLease({...grant(), 'access_token': token}, identity, now);
+      expect(cachedOfficeStaffToken(lease, identity, now + 269), token);
+      expect(cachedOfficeStaffToken(lease, identity, now + 270), isEmpty);
+    });
+  }
+  test('opaque legacy grants retain the existing device-clock window', () {
+    expect(() => validateOfficeStaffLease(grant(), identity, 880), throwsFormatException);
+    expect(() => validateOfficeStaffLease(grant(), identity, 1400), throwsFormatException);
+    expect(cachedOfficeStaffToken(validateOfficeStaffLease(grant(), identity, 1000),
+        identity, 1000), isNotEmpty);
+  });
+
   test('expired access grant requires renewal while the durable pairing stays intact', () {
     final lease = validateOfficeStaffLease({...grant(), 'debug': 'not-retained'}, identity, 1000);
     expect(lease.containsKey('debug'), false);
@@ -40,4 +62,26 @@ void main() {
       expect(() => validateOfficeStaffLease({...grant(),...update},identity,1000),throwsFormatException);
     }
   });
+  for (final readOnly in [true, false]) {
+    test('one staff renewal, readOnly=$readOnly', () async {
+      var renewals = 0;
+      final sent = <String>[];
+      final result = await requestWithAndroidStaffRenewal(
+        token: 'old',
+        send: (token) async {
+          sent.add(token);
+          return 401;
+        },
+        status: (status) => status,
+        renew: () async {
+          renewals++;
+          return 'new';
+        },
+        readOnly: readOnly,
+      );
+      expect(result, 401);
+      expect(renewals, 1);
+      expect(sent, ['old', if (readOnly) 'new']);
+    });
+  }
 }

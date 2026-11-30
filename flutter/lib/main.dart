@@ -195,7 +195,14 @@ void runMobileApp() async {
   if (isAndroid) androidChannelInit();
   if (isAndroid) platformFFI.syncAndroidServiceAppDirConfigPath();
   // Registered before the app so the lock can consume Back while locked.
-  if (isAndroid) exantasAppLock.attach();
+  if (isAndroid) {
+    try {
+      await exantasApplyLockPrivacy();
+    } catch (_) {
+      // A missing window channel must never stop the app from starting.
+    }
+    exantasAppLock.attach();
+  }
   draggablePositions.load();
   await Future.wait([gFFI.abModel.loadCache(), gFFI.groupModel.loadCache()]);
   gFFI.userModel.refreshCurrentUser();
