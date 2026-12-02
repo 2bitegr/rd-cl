@@ -190,10 +190,15 @@ class ExantasCompanionService implements ExantasIdentityActions {
   Future<String> installerBootstrapCode(String launchCode) => _nativeFence.run(() async {
     final status = await _withoutRevokedEnrollment(await loadStatus());
     nativeApiOrigin(status.apiBase.replaceFirst(RegExp(r'/api/v1/?$'), ''));
-    if (status.enrolled || status.technicianLoggedIn || status.enrollmentPending ||
-        bind.mainGetLocalOption(key: 'access_token').isNotEmpty) {
+    if (status.technicianLoggedIn || bind.mainGetLocalOption(key: 'access_token').isNotEmpty) {
       await _setSecretLocalOption(kExantasInstallerBootstrap, '');
-      return status.enrollmentPending ? launchCode : '';
+      return '';
+    }
+    if (status.enrolled || status.enrollmentPending) {
+      await _setSecretLocalOption(kExantasInstallerBootstrap, '');
+      // An explicit grant can confirm an already active computer after an upgrade.
+      // A managed computer never stores a grant for later automatic replay.
+      return launchCode;
     }
     final now = DateTime.now().millisecondsSinceEpoch;
     if (RegExp(r'^EXA-[A-F0-9]{6}-[A-F0-9]{6}-[A-F0-9]{6}$').hasMatch(launchCode)) {
@@ -235,7 +240,7 @@ class ExantasCompanionService implements ExantasIdentityActions {
     final before = await _withoutRevokedEnrollment(await loadStatus());
     nativeApiOrigin(before.apiBase.replaceFirst(RegExp(r'/api/v1/?$'), ''));
     if (preview.apiBase != null && preview.apiBase != before.apiBase) throw const ExantasEnrollmentFailure('Η σύνδεση με το Office άλλαξε. Κάντε νέα λήψη από την επαφή.');
-    if (before.enrolled || before.technicianLoggedIn || before.enrollmentPending ||
+    if ((before.enrolled && !preview.discoverPeer) || before.technicianLoggedIn || before.enrollmentPending ||
         bind.mainGetLocalOption(key: 'access_token').isNotEmpty) {
       throw StateError('Υπάρχει ήδη σύνδεση ή εκκρεμές αίτημα σε αυτόν τον υπολογιστή.');
     }
@@ -248,6 +253,20 @@ class ExantasCompanionService implements ExantasIdentityActions {
     if (!RegExp(r'^\d{6,10}$').hasMatch(peerId)) throw StateError('Το RustDesk ID δεν είναι έτοιμο.');
     requireEnrollmentPeer(preview, peerId);
     final version = await bind.mainGetVersion();
+    if (before.enrolled) {
+      final reply = await http.post(Uri.parse('${before.apiBase}/rustdesk-devices/enroll'),
+        headers: _headers(before.deviceToken), body: jsonEncode({
+          'install_code': preview.code, 'peer_id': peerId,
+          'expected_customer_id': preview.customerId,
+          'expected_enrollment_id': preview.enrollmentId,
+          'expected_unattended_enabled': preview.unattended,
+        })).timeout(const Duration(seconds: 20));
+      final result = _decodeResponse(reply.statusCode, reply.body);
+      if (result['already_active'] != true) {
+        throw const ExantasEnrollmentFailure('Η υπάρχουσα ενεργοποίηση δεν επιβεβαιώθηκε.');
+      }
+      return before;
+    }
     final marker = jsonEncode({'api_base': before.apiBase, 'peer_id': peerId,
       'customer_id': preview.customerId, 'enrollment_id': preview.enrollmentId,
       'customer_name': preview.customerName, 'unattended_enabled': preview.unattended, 'automatic': preview.automatic});

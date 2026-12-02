@@ -10,10 +10,11 @@ class ExantasDeviceEnrollmentStatus {
 class ExantasDeviceEnrollmentPreview {
   const ExantasDeviceEnrollmentPreview({required this.code,
     required this.enrollmentId, required this.customerId,
-    required this.customerName, required this.unattended, this.automatic = false, this.expectedPeerId, this.apiBase});
+    required this.customerName, required this.unattended, this.automatic = false, this.discoverPeer = false, this.expectedPeerId, this.apiBase});
   final String code, enrollmentId, customerId, customerName;
   final bool unattended;
   final bool automatic;
+  final bool discoverPeer;
   final String? expectedPeerId;
   final String? apiBase;
 
@@ -32,7 +33,10 @@ class ExantasDeviceEnrollmentPreview {
         || installation['customer_name'] is! String
         || (installation['customer_name'] as String).trim().isEmpty
         || installation['unattended_enabled'] is! bool
+        || (installation['discover_peer'] == true &&
+            (installation['automatic_enrollment'] != true || installation['unattended_enabled'] != false))
         || (installation['automatic_enrollment'] == true &&
+            (installation['expected_peer_id'] != null || installation['discover_peer'] != true) &&
             (installation['expected_peer_id'] is! String || !RegExp(r'^\d{6,10}$').hasMatch(installation['expected_peer_id'])))) {
       throw const FormatException('Δεν επιβεβαιώθηκε ο πελάτης της εγκατάστασης.');
     }
@@ -42,6 +46,7 @@ class ExantasDeviceEnrollmentPreview {
       customerName: installation['customer_name'],
       unattended: installation['unattended_enabled'],
       automatic: installation['automatic_enrollment'] == true,
+      discoverPeer: installation['discover_peer'] == true,
       expectedPeerId: installation['expected_peer_id'] is String ? installation['expected_peer_id'] : null, apiBase: apiBase);
   }
 }

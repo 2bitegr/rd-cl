@@ -13,7 +13,7 @@ const automaticPreview = ExantasDeviceEnrollmentPreview(code: code, enrollmentId
   automatic: true, expectedPeerId: '123456789');
 class FakeDevice {
   bool enrolled = false, staff = false, pending = false, failPreview = false;
-  bool unknownReply = false, automatic = false;
+  bool unknownReply = false, automatic = false, discoverPeer = false;
   int previews = 0, enrolls = 0, completions = 0;
   Future<ExantasDeviceEnrollmentStatus> load() async => ExantasDeviceEnrollmentStatus(
     enrolled: enrolled, staffSignedIn: staff, pending: pending,
@@ -21,6 +21,11 @@ class FakeDevice {
   Future<ExantasDeviceEnrollmentPreview> check(String raw) async {
     previews++;
     if (failPreview) throw const FormatException('synthetic unavailable');
+    if (discoverPeer) {
+      return ExantasDeviceEnrollmentPreview(code: code, enrollmentId: preview.enrollmentId,
+        customerId: preview.customerId, customerName: preview.customerName, unattended: false,
+        automatic: true, discoverPeer: true);
+    }
     return automatic ? automaticPreview : preview;
   }
   Future<void> enroll(ExantasDeviceEnrollmentPreview value) async {
@@ -72,7 +77,7 @@ void main() {
     for(final staff in [false,true]) {
       final fake=FakeDevice()..automatic=true..enrolled=!staff..staff=staff;
       await tester.pumpWidget(const SizedBox.shrink());await mount(tester,fake,initialCode:code,automatic:true);
-      expect(fake.enrolls,0);expect(fake.previews,0);
+      expect(fake.enrolls,0);expect(fake.previews,staff ? 0 : 1);
     }
   });
 
@@ -90,6 +95,42 @@ void main() {
     expect(find.text('Πελάτης: Synthetic customer'),findsOneWidget);
     final connect=find.text('Ολοκλήρωση σύνδεσης στον πελάτη');await tester.ensureVisible(connect);
     await tester.tap(connect);await tester.pumpAndSettle();expect(fake.enrolls,1);
+  });
+
+  testWidgets('personal browser link activates without a known ID or a second installation', (tester) async {
+    final fake = FakeDevice()..discoverPeer = true;
+    await mount(tester, fake, initialCode: code);
+    expect(fake.previews, 1);
+    expect(fake.enrolls, 1);
+    expect(find.text('Ο υπολογιστής συνδέθηκε με την υποστήριξη.'), findsOneWidget);
+  });
+
+  testWidgets('an installed active computer can confirm itself from the personal link', (tester) async {
+    final fake = FakeDevice()..discoverPeer = true..enrolled = true;
+    await mount(tester, fake, initialCode: code);
+    expect(fake.previews, 1);
+    expect(fake.enrolls, 1);
+  });
+
+  testWidgets('the installer fallback confirms an active computer after an upgrade', (tester) async {
+    final fake = FakeDevice()..discoverPeer = true..enrolled = true;
+    await mount(tester, fake, initialCode: code, automatic: true);
+    expect(fake.previews, 1);
+    expect(fake.enrolls, 1);
+  });
+
+  test('an unassigned grant requires explicit discovery and consent-based access', () {
+    final installation = {'enrollment_id': preview.enrollmentId, 'customer_id': preview.customerId,
+      'customer_name': preview.customerName, 'unattended_enabled': false,
+      'automatic_enrollment': true, 'discover_peer': true, 'expected_peer_id': null};
+    Map<String, dynamic> response(Map<String, dynamic> fields) =>
+        {'status': 'ok', 'contract_version': 1, 'installation': {...installation, ...fields}};
+    final grant = ExantasDeviceEnrollmentPreview.parse(code, response({}));
+    expect(grant.discoverPeer, isTrue);
+    requireEnrollmentPeer(grant, '123456789');
+    for (final fields in [{'discover_peer': false}, {'unattended_enabled': true}, {'automatic_enrollment': false}]) {
+      expect(() => ExantasDeviceEnrollmentPreview.parse(code, response(fields)), throwsFormatException);
+    }
   });
 
   test('preview validates exact customer identity and access contract', () {

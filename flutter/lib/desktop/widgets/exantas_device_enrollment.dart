@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../models/exantas_device_enrollment.dart';
+import '../../models/exantas_office_response.dart';
 
 /// A customer needs a device code, never an Office staff login.
 class ExantasDeviceEnrollment extends StatefulWidget {
@@ -30,7 +31,7 @@ class _ExantasDeviceEnrollmentState extends State<ExantasDeviceEnrollment> {
       if (mounted && widget.automatic && status != null && status.enrolled && status.pending && !status.staffSignedIn) {
         await _run(widget.complete);
       } else if (mounted && widget.initialCode != null && status != null &&
-          !status.enrolled && !status.staffSignedIn && !status.pending) {
+          !status.staffSignedIn && !status.pending && (!status.enrolled || _code.text.isNotEmpty)) {
         await _run(_previewAndActivate);
       }
     });
@@ -39,8 +40,8 @@ class _ExantasDeviceEnrollmentState extends State<ExantasDeviceEnrollment> {
     final preview = await widget.preview(_code.text);
     if (!mounted) return;
     setState(() => _preview = preview);
-    if (widget.automatic) {
-      if (!preview.automatic || preview.expectedPeerId == null) {
+    if ((widget.automatic || preview.discoverPeer) && (_status?.enrolled != true || preview.discoverPeer)) {
+      if (!preview.automatic || (preview.expectedPeerId == null && !preview.discoverPeer)) {
         throw const ExantasEnrollmentFailure('Η λήψη δεν υποστηρίζει αυτόματη ενεργοποίηση. Κάντε νέα λήψη από την επαφή στο Office.');
       }
       await widget.enroll(preview);
@@ -62,7 +63,13 @@ class _ExantasDeviceEnrollmentState extends State<ExantasDeviceEnrollment> {
     setState(() { _busy = true; _error = null; });
     try { await action(); }
     catch (error) { if (mounted) setState(() {
-      _error = error is ExantasEnrollmentFailure ? error.message : 'Η ενέργεια δεν ολοκληρώθηκε. Ελέγξτε τη σύνδεση και την κατάσταση παρακάτω.';
+      _error = switch (error) {
+        ExantasEnrollmentFailure(:final message) => message,
+        ExantasOfficeRejection(:final code, :final message)
+          when code == 'device_access_conflict' || code == 'enrollment_customer_conflict' ||
+               code == 'installation_link_unavailable' || code == 'enrollment_confirmation_changed' => message,
+        _ => 'Η ενέργεια δεν ολοκληρώθηκε. Ελέγξτε τη σύνδεση και την κατάσταση παρακάτω.',
+      };
     }); }
     finally { await _refresh(); if (mounted) setState(() => _busy = false); }
   }
