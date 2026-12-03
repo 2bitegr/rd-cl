@@ -67,7 +67,6 @@ class _PeerTabPageState extends State<PeerTabPage>
       ),
       ({dynamic hint}) => gFFI.groupModel.pull(force: hint == null),
     ),
-    _TabEntry(const CustomerBannerPanel()),
   ];
   RelativeRect? mobileTabContextMenuPos;
 
@@ -91,13 +90,22 @@ class _PeerTabPageState extends State<PeerTabPage>
   }
 
   Future<void> handleTabSelection(int tabIndex) async {
-    if (tabIndex < entries.length) {
+    if (tabIndex >= 0 && tabIndex < PeerTabModel.maxTabCount) {
       if (tabIndex != gFFI.peerTabModel.currentTab) {
         gFFI.peerTabModel.setCurrentTabCachedPeers([]);
       }
       gFFI.peerTabModel.setCurrentTab(tabIndex);
-      entries[tabIndex].load?.call(hint: false);
+      if (tabIndex < entries.length) {
+        entries[tabIndex].load?.call(hint: false);
+      }
     }
+  }
+
+  void _openActiveBanner() {
+    if (isOptionFixed(kOptionPeerTabIndex)) return;
+    final model = context.read<PeerTabModel>();
+    if (model.multiSelectionMode) model.setMultiSelectionMode(false);
+    handleTabSelection(PeerTabModel.customerBannerTab);
   }
 
   @override
@@ -146,6 +154,7 @@ class _PeerTabPageState extends State<PeerTabPage>
         physics: NeverScrollableScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
           final selected = model.currentTab == t;
+          final isBanner = t == PeerTabModel.customerBannerTab;
           final color = selected
               ? MyTheme.tabbar(context).selectedTextColor
               : MyTheme.tabbar(context).unSelectedTextColor
@@ -159,38 +168,54 @@ class _PeerTabPageState extends State<PeerTabPage>
             bottom: BorderSide(width: 2, color: color!),
           ));
           counter += 1;
-          return ReorderableDragStartListener(
-              key: ValueKey(t),
-              index: counter,
-              child: Obx(() => Tooltip(
-                    preferBelow: false,
-                    message: model.tabTooltip(t),
-                    onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
-                    child: InkWell(
-                      child: Container(
-                        decoration: (hover.value
-                            ? (selected ? decoBorder : deco)
-                            : (selected ? decoBorder : null)),
-                        child: Icon(model.tabIcon(t), color: color)
-                            .paddingSymmetric(horizontal: 4),
-                      ).paddingSymmetric(horizontal: 4),
-                      onTap: isOptionFixed(kOptionPeerTabIndex)
-                          ? null
-                          : () async {
-                              await handleTabSelection(t);
-                              await bind.setLocalFlutterOption(
-                                  k: kOptionPeerTabIndex, v: t.toString());
-                            },
-                      onHover: (value) => hover.value = value,
-                    ),
-                  )));
+          final tab = Obx(() => Tooltip(
+                preferBelow: false,
+                message: model.tabTooltip(t),
+                onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
+                child: InkWell(
+                  child: Container(
+                    decoration: (hover.value
+                        ? (selected ? decoBorder : deco)
+                        : (selected ? decoBorder : null)),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(model.tabIcon(t), color: color),
+                        if (isBanner)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 4),
+                            child: Text(model.tabTooltip(t),
+                                style: TextStyle(color: color)),
+                          ),
+                      ],
+                    ).paddingSymmetric(horizontal: 4),
+                  ).paddingSymmetric(horizontal: 4),
+                  onTap: isOptionFixed(kOptionPeerTabIndex)
+                      ? null
+                      : () async {
+                          await handleTabSelection(t);
+                          if (!isBanner) {
+                            await bind.setLocalFlutterOption(
+                                k: kOptionPeerTabIndex, v: t.toString());
+                          }
+                        },
+                  onHover: (value) => hover.value = value,
+                ),
+              ));
+          return isBanner
+              ? KeyedSubtree(key: ValueKey(t), child: tab)
+              : ReorderableDragStartListener(
+                  key: ValueKey(t), index: counter, child: tab);
         }).toList());
   }
 
   Widget _createPeersView() {
     final model = Provider.of<PeerTabModel>(context);
+    final showBanner = model.currentTab == PeerTabModel.customerBannerTab;
     Widget child;
-    if (model.visibleEnabledOrderedIndexs.isEmpty) {
+    if (showBanner) {
+      child = const SizedBox.shrink();
+    } else if (model.visibleEnabledOrderedIndexs.isEmpty) {
       child = visibleContextMenuListener(Row(
         children: [Expanded(child: InkWell())],
       ));
@@ -205,9 +230,23 @@ class _PeerTabPageState extends State<PeerTabPage>
         child = entries[0].widget;
       }
     }
+    final peers = child.marginSymmetric(
+        vertical: (isDesktop || isWebDesktop) ? 12.0 : 6.0);
     return Expanded(
-        child: child.marginSymmetric(
-            vertical: (isDesktop || isWebDesktop) ? 12.0 : 6.0));
+      child: model.isEnabled[PeerTabModel.customerBannerTab]
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                peers,
+                Visibility(
+                  visible: showBanner,
+                  maintainState: true,
+                  child: CustomerBannerPanel(onActivated: _openActiveBanner),
+                ),
+              ],
+            )
+          : peers,
+    );
   }
 
   Widget _createRefresh(
@@ -333,7 +372,8 @@ class _PeerTabPageState extends State<PeerTabPage>
     for (int i = 0; i < model.orders.length; i++) {
       int tabIndex = model.orders[i];
       if (tabIndex < 0 || tabIndex >= PeerTabModel.maxTabCount) continue;
-      if (!model.isEnabled[tabIndex] || tabIndex == PeerTabModel.customerBannerTab) continue;
+      if (!model.isEnabled[tabIndex] ||
+          tabIndex == PeerTabModel.customerBannerTab) continue;
       menu.add(MenuEntrySwitchSync(
           switchType: SwitchType.scheckbox,
           text: model.tabTooltip(tabIndex),

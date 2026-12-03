@@ -30,7 +30,7 @@ class PeerTabModel with ChangeNotifier {
     'Discovered',
     'Address book',
     'Accessible devices',
-    'CustomerBanner',
+    'Notifications',
   ];
   static const List<IconData> icons = [
     Icons.access_time_filled,
@@ -78,7 +78,8 @@ class PeerTabModel with ChangeNotifier {
       final option = bind.getLocalFlutterOption(k: kOptionPeerTabVisible);
       if (option.isNotEmpty) {
         List<dynamic> decodeList = jsonDecode(option);
-        if (decodeList.length == maxTabCount || decodeList.length == maxTabCount - 1) {
+        if (decodeList.length == maxTabCount ||
+            decodeList.length == maxTabCount - 1) {
           for (int i = 0; i < decodeList.length; i++) {
             if (i != customerBannerTab && decodeList[i] is bool) {
               _isVisible[i] = decodeList[i];
@@ -94,8 +95,11 @@ class PeerTabModel with ChangeNotifier {
       final option = bind.getLocalFlutterOption(k: kOptionPeerTabOrder);
       if (option.isNotEmpty) {
         List<dynamic> decodeList = jsonDecode(option);
-        if (decodeList.length == maxTabCount - 1) decodeList.add(maxTabCount - 1);
-        if (decodeList.length == maxTabCount && decodeList.every((index) => index is int)) {
+        if (decodeList.length == maxTabCount - 1) {
+          decodeList.add(maxTabCount - 1);
+        }
+        if (decodeList.length == maxTabCount &&
+            decodeList.every((index) => index is int)) {
           var sortedList = decodeList.toList();
           sortedList.sort();
           bool valid = true;
@@ -114,10 +118,18 @@ class PeerTabModel with ChangeNotifier {
     } catch (e) {
       debugPrint("failed to get peer tab order list: $e");
     }
+    // Keep saved tab IDs and the relative order of the peer tabs.
+    final bannerPosition = orders.indexOf(customerBannerTab);
+    orders.setRange(
+        1, bannerPosition + 1, orders.take(bannerPosition).toList());
+    orders[0] = customerBannerTab;
     // init currentTab
     _currentTab =
         int.tryParse(bind.getLocalFlutterOption(k: kOptionPeerTabIndex)) ?? 0;
-    if (_currentTab < 0 || _currentTab >= maxTabCount) {
+    if (_currentTab < 0 ||
+        _currentTab >= maxTabCount ||
+        (_currentTab == customerBannerTab &&
+            !isOptionFixed(kOptionPeerTabIndex))) {
       _currentTab = 0;
     }
     _trySetCurrentTabToFirstVisibleEnabled();
@@ -132,7 +144,7 @@ class PeerTabModel with ChangeNotifier {
 
   String tabTooltip(int index) {
     if (index >= 0 && index < tabNames.length) {
-      return index == customerBannerTab ? tabNames[index] : translate(tabNames[index]);
+      return translate(tabNames[index]);
     }
     return index.toString();
   }
@@ -243,7 +255,9 @@ class PeerTabModel with ChangeNotifier {
   _trySetCurrentTabToFirstVisibleEnabled() {
     if (!visibleEnabledOrderedIndexs.contains(_currentTab)) {
       if (visibleEnabledOrderedIndexs.isNotEmpty) {
-        _currentTab = visibleEnabledOrderedIndexs.first;
+        _currentTab = visibleEnabledOrderedIndexs.firstWhere(
+            (tab) => tab != customerBannerTab,
+            orElse: () => customerBannerTab);
       }
     }
   }
@@ -260,6 +274,9 @@ class PeerTabModel with ChangeNotifier {
     }
     final oldTabValue = visibleEnabledOrderedIndexs[oldIndex];
     final newTabValue = visibleEnabledOrderedIndexs[newIndex];
+    if (oldTabValue == customerBannerTab || newTabValue == customerBannerTab) {
+      return;
+    }
     int oldValueIndex = orders.indexOf(oldTabValue);
     int newValueIndex = orders.indexOf(newTabValue);
     final list = orders.toList();

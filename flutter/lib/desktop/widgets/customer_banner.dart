@@ -9,9 +9,10 @@ import '../../models/exantas_companion_model.dart'
     show kDefaultExantasOfficeApiBase;
 
 class CustomerBannerPanel extends StatefulWidget {
-  const CustomerBannerPanel({super.key, this.client});
+  const CustomerBannerPanel({super.key, this.client, this.onActivated});
 
   final http.Client? client;
+  final VoidCallback? onActivated;
 
   @override
   State<CustomerBannerPanel> createState() => _CustomerBannerPanelState();
@@ -21,6 +22,7 @@ class _CustomerBannerPanelState extends State<CustomerBannerPanel> {
   late final http.Client _client = widget.client ?? http.Client();
   late final Timer _timer;
   Map<String, dynamic>? _banner;
+  String? _lastOpenedId;
   bool _loading = true;
   bool _requestPending = false;
 
@@ -69,6 +71,11 @@ class _CustomerBannerPanelState extends State<CustomerBannerPanel> {
         _banner = result;
         _loading = false;
       });
+      final id = result?['id'];
+      if (id is String && id.isNotEmpty && id != _lastOpenedId) {
+        _lastOpenedId = id;
+        widget.onActivated?.call();
+      }
     }
   }
 
@@ -98,11 +105,15 @@ class _CustomerBannerPanelState extends State<CustomerBannerPanel> {
       'office.exantas.eu',
       'api-office.exantas.eu'
     };
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Card(
-        color: Theme.of(context).colorScheme.primaryContainer,
-        child: Padding(
+    final theme = Theme.of(context);
+    final foreground = theme.colorScheme.onPrimary;
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Material(
+        color: theme.colorScheme.primary,
+        borderRadius: BorderRadius.circular(8),
+        clipBehavior: Clip.antiAlias,
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -114,12 +125,15 @@ class _CustomerBannerPanelState extends State<CustomerBannerPanel> {
                     fit: BoxFit.contain,
                     errorBuilder: (_, __, ___) => const SizedBox.shrink()),
               Text(banner['title'],
-                  style: Theme.of(context).textTheme.titleLarge),
+                  style:
+                      theme.textTheme.titleLarge?.copyWith(color: foreground)),
               if ((banner['body'] as String).isNotEmpty)
                 Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(banner['body'])),
-              FilledButton.icon(
+                    child: Text(banner['body'],
+                        style: TextStyle(color: foreground))),
+              TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: foreground),
                 icon: const Icon(Icons.open_in_new),
                 label: Text(banner['label']),
                 onPressed: () =>

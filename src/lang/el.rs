@@ -17,6 +17,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Transfer file", "Μεταφορά αρχείου"),
         ("Connect", "Σύνδεση"),
         ("Recent sessions", "Πρόσφατες συνεδρίες"),
+        ("Notifications", "Ειδοποιήσεις"),
         ("Address book", "Βιβλίο διευθύνσεων"),
         ("Confirmation", "Επιβεβαίωση"),
         ("TCP tunneling", "Σήραγγα TCP"),
