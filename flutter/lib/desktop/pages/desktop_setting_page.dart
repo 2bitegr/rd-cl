@@ -12,6 +12,7 @@ import 'exantas_sessions_page.dart';
 import '../widgets/exantas_identity_settings.dart';
 import '../widgets/exantas_account_settings.dart';
 import '../widgets/exantas_device_enrollment.dart';
+import '../widgets/exantas_update_settings.dart';
 import '../../models/exantas_device_enrollment.dart';
 import '../../models/exantas_companion_model.dart';
 import '../../models/exantas_report_outbox.dart';
@@ -60,6 +61,7 @@ class _TabInfo {
 enum SettingsTabKey {
   supportSessions,
   general,
+  updates,
   safety,
   network,
   display,
@@ -76,6 +78,7 @@ class DesktopSettingPage extends StatefulWidget {
     // Login state can change while this widget and its PageController survive.
     SettingsTabKey.supportSessions,
     SettingsTabKey.general,
+    if (isWindows && !bind.isDisableSettings()) SettingsTabKey.updates,
     if (!isWeb &&
         !bind.isOutgoingOnly() &&
         !bind.isDisableSettings() &&
@@ -198,6 +201,10 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           settingTabs.add(_TabInfo(
               tab, 'General', Icons.settings_outlined, Icons.settings));
           break;
+        case SettingsTabKey.updates:
+          settingTabs.add(
+              _TabInfo(tab, 'Ενημερώσεις', Icons.system_update_alt, Icons.system_update_alt));
+          break;
         case SettingsTabKey.safety:
           settingTabs.add(_TabInfo(tab, 'Security',
               Icons.enhanced_encryption_outlined, Icons.enhanced_encryption));
@@ -240,6 +247,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           break;
         case SettingsTabKey.general:
           children.add(const _General());
+          break;
+        case SettingsTabKey.updates:
+          children.add(ExantasUpdateSettings(installed: bind.mainIsInstalled()));
           break;
         case SettingsTabKey.safety:
           children.add(const _Safety());

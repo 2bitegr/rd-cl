@@ -4,7 +4,7 @@ use hbb_common::{bail, ResultType};
 use serde_json::{json, Value};
 use std::{
     io::Read,
-    os::windows::process::CommandExt,
+    os::windows::{ffi::OsStrExt, process::CommandExt},
     path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -51,16 +51,22 @@ fn encoded(script: &str) -> String {
 }
 
 fn run(script: &str) -> ResultType<Value> {
-    if script.encode_utf16().count() > 11000 {
+    const OPTIONS: [&str; 3] = ["-NoProfile", "-NonInteractive", "-EncodedCommand"];
+    let exe = powershell();
+    let payload = encoded(script);
+    // CreateProcessW counts the quoted executable, spaces and trailing NUL.
+    // The switches and Base64 payload each use one UTF-16 unit per ASCII byte.
+    let command_units = exe.as_os_str().encode_wide().count()
+        + 3
+        + OPTIONS.iter().map(|arg| arg.len() + 1).sum::<usize>()
+        + 1
+        + payload.len();
+    if command_units > 32767 {
         bail!("readiness_command_too_large");
     }
-    let mut child = Command::new(powershell())
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-EncodedCommand",
-            &encoded(script),
-        ])
+    let mut child = Command::new(exe)
+        .args(OPTIONS)
+        .arg(payload)
         .creation_flags(0x08000000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

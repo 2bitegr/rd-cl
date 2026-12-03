@@ -15,6 +15,7 @@ use std::{
 const API: &str = "https://api-office.exantas.eu/api/v1/rustdesk-devices/updates";
 const SCRIPT: &str = include_str!("../res/office-update.ps1");
 const EVENT: &str = "Global\\ExantasRdclUpdateBarrier";
+const MANUAL_REQUEST: &str = "manual-update-requested";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Registration {
@@ -634,12 +635,58 @@ pub fn start_service_worker() {
     });
 }
 
+/// The protected service calls this after authenticating the local IPC peer.
+pub fn request_poll() -> ResultType<()> {
+    if !system() || crate::platform::is_msi_installed()? {
+        bail!("system_exe_service_required");
+    }
+    let root = root()?;
+    if !root.join("machine.json").is_file()
+        || root.join("stop-requested").exists()
+        || blocked()
+    {
+        bail!("updater_unavailable");
+    }
+    verify_root()?;
+    // This marker only shortens the normal poll interval. Office and the
+    // worker still authorize the release, download and installation.
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join(MANUAL_REQUEST))
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn command(args: &[String]) -> Option<i32> {
     let mode = args.first()?.as_str();
     if !mode.starts_with("--office-update-") {
         return None;
     }
     let result = (|| -> ResultType<Value> {
+        if mode == "--office-update-request" {
+            if args.len() != 1 || !crate::platform::is_cur_exe_the_installed() {
+                bail!("installed_exe_required");
+            }
+            let runtime = hbb_common::tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            return runtime.block_on(async {
+                let mut stream = crate::ipc::connect_service(1000).await?;
+                stream.send(&crate::ipc::Data::OfficeUpdateRequest).await?;
+                match stream.next_timeout(10000).await? {
+                    Some(crate::ipc::Data::OfficeUpdateReply(reply))
+                        if reply["requested"] == true =>
+                    {
+                        Ok(reply)
+                    }
+                    _ => bail!("manual_request_unconfirmed"),
+                }
+            });
+        }
         if mode == "--office-update-disable" || mode == "--office-update-enable" {
             if !crate::platform::is_elevated(None)? || !crate::platform::is_cur_exe_the_installed()
             {

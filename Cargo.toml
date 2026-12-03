@@ -1,6 +1,6 @@
 [package]
 name = "rustdesk"
-version = "3.2.17"
+version = "3.2.18"
 authors = ["Exantas Support"]
 edition = "2021"
 build= "build.rs"

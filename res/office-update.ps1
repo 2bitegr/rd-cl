@@ -257,7 +257,7 @@ function Test-UpdateTolerableCoreProcess([string]$CommandLine) {
     # The main window started without arguments only hides on close and keeps
     # running until logoff. While the protected IPC probe reports no session it
     # is replaced like the tray. Connection, CM and install windows still block.
-    return $CommandLine -match '^\s*(?:"[^"]+"|[^\s"]+)(?:\s+--office-install-check)?\s*$'
+    return $CommandLine -match '^\s*(?:"[^"]+"|[^\s"]+)(?:\s+--(?:office-install-check|office-install-readiness|office-update-request))?\s*$'
 }
 
 function Get-UpdateReport {
@@ -271,8 +271,10 @@ function Get-UpdateReport {
         if (!$process.ExecutablePath -or !$process.CommandLine) { $idle = $false; $reason='process_visibility_incomplete'; continue }
         if ($process.ExecutablePath -ieq $script:CorePath -and !(Test-UpdateTolerableCoreProcess $process.CommandLine)) { $idle = $false; $reason='rdcl_window_open' }
     }
-    $reboot = @(Get-OfficeRebootReasons).Count -gt 0
-    if($reboot){$reason='pending_restart'}
+    try { $restartReasons = @(Get-OfficeRebootReasons) }
+    catch { $restartReasons = @('restart_unconfirmed') }
+    $reboot = $restartReasons.Count -gt 0
+    if($reboot){$reason=$restartReasons[0]}
     if($health.install_mode -ne 'exe'){$reason='unsupported_install_mode'}
     $service=Get-CimInstance Win32_Service -Filter "Name='$script:ServiceName'"
     $serviceRunning=$service -and $service.State -eq 'Running' -and $service.StartName -in @('LocalSystem','SYSTEM') -and $service.PathName -ieq ('"'+$script:CorePath+'" --service')
@@ -629,6 +631,17 @@ function Open-UpdateBarrier([string]$EventName='Global\ExantasRdclUpdateBarrier'
     return $event
 }
 
+function Take-ManualUpdateRequest {
+    $path = Join-Path $script:root 'manual-update-requested'
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    Assert-UpdatePath $path
+    $request = Get-Item -LiteralPath $path -Force
+    $age = ([DateTime]::UtcNow - $request.LastWriteTimeUtc).TotalSeconds
+    $valid = $request.Length -eq 0 -and $age -ge 0 -and $age -lt 120
+    Remove-Item -LiteralPath $path -ErrorAction Stop
+    return $valid
+}
+
 function Invoke-UpdateCycle {
     if($script:journal -and $script:journal.phase -in @('replacing','replaced','restoring')) {
         # Recover locally before executing any potentially half-replaced core.
@@ -867,7 +880,16 @@ if (!$LibraryOnly) {
                 [IO.File]::AppendAllText($log,(@{at=[DateTime]::UtcNow.ToString('o');code=$code;job_id=$(if($script:journal){$script:journal.job.id}else{$null})}|ConvertTo-Json -Compress)+[Environment]::NewLine)
                 Handle-UpdateCycleFailure $code
             }
-            for($wait=0;$wait -lt 60 -and !$script:restartWorker -and !(Test-Path -LiteralPath (Join-Path $script:root 'stop-requested'));$wait++){Start-Sleep -Seconds 1}
+            for($wait=0;$wait -lt 60 -and !$script:restartWorker -and !(Test-Path -LiteralPath (Join-Path $script:root 'stop-requested'));$wait++){
+                if ($wait -ge 3) {
+                    try {
+                        if (Take-ManualUpdateRequest) { break }
+                    } catch {
+                        Write-Verbose 'Could not consume manual Office update request.'
+                    }
+                }
+                Start-Sleep -Seconds 1
+            }
         }
     } finally { $lock.Dispose(); $script:barrier.Dispose(); $script:token=$null }
     } catch {

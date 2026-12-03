@@ -11,6 +11,23 @@ function Assert($Value,[string]$Message){if(!$Value){throw $Message}}
 function Check([string]$Name,[scriptblock]$Body){& $Body;$passed.Add($Name)}
 function Reject([scriptblock]$Body){$failed=$false;try{& $Body}catch{$failed=$true};Assert $failed 'Expected rejection'}
 try {
+  $script:root = $scratch
+  $marker = Join-Path $scratch 'manual-update-requested'
+  Check 'A fresh manual request wakes the worker only once' {
+    Assert (!(Take-ManualUpdateRequest)) 'Missing marker should not wake the worker'
+    [IO.File]::WriteAllBytes($marker, [byte[]]@())
+    Assert (Take-ManualUpdateRequest) 'Fresh marker did not wake the worker'
+    Assert (!(Take-ManualUpdateRequest)) 'Marker was not consumed'
+  }
+  Check 'Stale or nonempty manual requests are consumed without waking the worker' {
+    [IO.File]::WriteAllBytes($marker, [byte[]]@())
+    [IO.File]::SetLastWriteTimeUtc($marker, [DateTime]::UtcNow.AddMinutes(-3))
+    Assert (!(Take-ManualUpdateRequest)) 'Stale marker woke the worker'
+    Assert (!(Test-Path -LiteralPath $marker)) 'Stale marker was not consumed'
+    [IO.File]::WriteAllText($marker, 'unsupported')
+    Assert (!(Take-ManualUpdateRequest)) 'Unexpected marker contents woke the worker'
+    Assert (!(Test-Path -LiteralPath $marker)) 'Unexpected marker was not consumed'
+  }
   & {
     $script:CorePath='C:\Fixture\Exantas Support.exe'
     $script:journalPath=Join-Path $scratch 'tray-journal.json'
@@ -439,6 +456,11 @@ try {
     foreach($line in @('"C:\Program Files\rd-cl\rd-cl.exe" --cm','"C:\Program Files\rd-cl\rd-cl.exe" --connect 123456789','"C:\Program Files\rd-cl\rd-cl.exe" --install','"C:\Program Files\rd-cl\rd-cl.exe" rustdesk://connection/new/1','"C:\Program Files\rd-cl\rd-cl.exe" --cm-no-ui')) {
       Assert (!(Test-UpdateTolerableCoreProcess $line)) "Session window accepted: $line"
     }
+  }
+  Check 'Settings diagnostics and wake helpers do not block replacement' {
+    Assert (Test-UpdateTolerableCoreProcess '"C:\Program Files\rd-cl\rd-cl.exe" --office-install-readiness') 'Readiness helper was not tolerated'
+    Assert (Test-UpdateTolerableCoreProcess '"C:\Program Files\rd-cl\rd-cl.exe" --office-update-request') 'Wake helper was not tolerated'
+    Assert (!(Test-UpdateTolerableCoreProcess '"C:\Program Files\rd-cl\rd-cl.exe" --office-update-request --connect 123456789')) 'Wake helper accepted extra arguments'
   }
   Check 'Native source has no UAC bypass, upstream-update enable or arbitrary execution endpoint' {
     $text=Get-Content -Raw -LiteralPath $Source

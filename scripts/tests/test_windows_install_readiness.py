@@ -22,7 +22,9 @@ class InstallReadiness(unittest.TestCase):
     def test_worker_uses_same_reboot_implementation_and_embeds_library_after_param(self):
         worker = (ROOT / 'res/office-update.ps1').read_text()
         native = (ROOT / 'src/office_update.rs').read_text()
-        self.assertIn('$reboot = @(Get-OfficeRebootReasons).Count -gt 0', worker)
+        self.assertIn('$restartReasons = @(Get-OfficeRebootReasons)', worker)
+        self.assertIn("catch { $restartReasons = @('restart_unconfirmed') }", worker)
+        self.assertIn('$reboot = $restartReasons.Count -gt 0', worker)
         self.assertNotIn('PendingFileRenameOperations', worker)
         self.assertLess(worker.index('param('), worker.index('# OFFICE_READINESS_LIBRARY'))
         self.assertIn('SCRIPT.replace("# OFFICE_READINESS_LIBRARY",', native)

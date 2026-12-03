@@ -721,6 +721,13 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                                     let _ = stream.send(&ipc::Data::OfficeUpdateReply(serde_json::json!({"registered":ok}))).await;
                                 });
                             }
+                            ipc::Data::OfficeUpdateRequest => {
+                                hbb_common::tokio::spawn(async move {
+                                    let result = hbb_common::tokio::task::spawn_blocking(crate::office_update::request_poll).await;
+                                    let requested = matches!(result, Ok(Ok(())));
+                                    let _ = stream.send(&ipc::Data::OfficeUpdateReply(serde_json::json!({"schema":1,"requested":requested}))).await;
+                                });
+                            }
                             ipc::Data::OfficeInstallReadiness => {
                                 hbb_common::tokio::spawn(async move {
                                     let reply = crate::office_install_readiness::service().await

@@ -1,4 +1,36 @@
 # Shared with the installed worker. Loading this library performs no writes.
+function Test-OfficeIndependentCacheDeletion([string]$Source) {
+    # Only ordinary file deletions inside explicitly recognised browser caches
+    # can be deferred independently. Other paths require local diagnosis.
+    if (!$env:SystemDrive -or $env:SystemDrive -notmatch '^[A-Za-z]:$') { return $false }
+    if ($Source.StartsWith('\??\', [StringComparison]::Ordinal)) { $Source = $Source.Substring(4) }
+    $volume = [regex]::Escape($env:SystemDrive)
+    if ($Source -notmatch ('^' + $volume + '\\Users\\[^\\]+\\AppData\\Local\\(?:(?:Google\\Chrome|Microsoft\\Edge)\\User Data\\[^\\]+\\Cache\\Cache_Data|Mozilla\\Firefox\\Profiles\\[^\\]+\\cache2\\entries)\\[0-9a-f][0-9a-f_]{5,127}$')) { return $false }
+    if ($Source.Substring(2) -match '[<>:"/|?*~\x00-\x1f]') { return $false }
+    foreach ($segment in $Source.Substring(3).Split('\')) {
+        if ($segment.EndsWith('.') -or $segment.EndsWith(' ')) { return $false }
+    }
+    try {
+        $item = Get-Item -LiteralPath $Source -Force -ErrorAction Stop
+        if ($item.PSIsContainer -or $item.FullName -ine $Source) { return $false }
+        while ($null -ne $item) {
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+            $item = if ($item.PSIsContainer) { $item.Parent } else { $item.Directory }
+        }
+        return $true
+    } catch { return $false }
+}
+
+function Test-OfficePendingFileOperations($Operations) {
+    if ($Operations -isnot [string[]]) { return $true }
+    if ($Operations.Count -eq 0 -or ($Operations.Count -eq 1 -and $Operations[0] -eq '')) { return $false }
+    if ($Operations.Count % 2 -ne 0) { return $true }
+    for ($i = 0; $i -lt $Operations.Count; $i += 2) {
+        if ($Operations[$i + 1] -ne '' -or !(Test-OfficeIndependentCacheDeletion $Operations[$i])) { return $true }
+    }
+    return $false
+}
+
 function Get-OfficeRebootReasons {
     $reasons = [System.Collections.Generic.List[string]]::new()
     if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending' -ErrorAction Stop) {
@@ -8,9 +40,12 @@ function Get-OfficeRebootReasons {
         $reasons.Add('windows_update_restart')
     }
     $session = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction Stop
-    # Match the worker's existing presence check, including an empty value.
-    if ($null -ne $session.PSObject.Properties['PendingFileRenameOperations']) {
-        $reasons.Add('pending_file_operations')
+    foreach ($name in 'PendingFileRenameOperations', 'PendingFileRenameOperations2') {
+        $value = $session.PSObject.Properties[$name]
+        if ($null -ne $value -and (Test-OfficePendingFileOperations $value.Value)) {
+            $reasons.Add('pending_file_operations')
+            break
+        }
     }
     return $reasons.ToArray()
 }
@@ -51,7 +86,10 @@ function Get-OfficeInstallReadiness($Config) {
     try {
         $reboots = @(Get-OfficeRebootReasons)
         if ($reboots.Count) {
-            foreach ($reason in $reboots) { Add-Readiness $reason 'blocked' 'windows_update' }
+            foreach ($reason in $reboots) {
+                $action = if ($reason -in @('windows_update_restart', 'windows_servicing_restart')) { 'windows_update' }
+                Add-Readiness $reason 'blocked' $action
+            }
         } else { Add-Readiness 'restart_clear' 'ok' }
     } catch { Add-Readiness 'restart_unconfirmed' 'unknown' }
     Add-Readiness 'windows_x64' $(if ([Environment]::Is64BitOperatingSystem -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {'ok'} else {'unsupported'})

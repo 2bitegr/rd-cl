@@ -461,6 +461,8 @@ pub enum Data {
     #[cfg(windows)]
     OfficeUpdateProbe,
     #[cfg(windows)]
+    OfficeUpdateRequest,
+    #[cfg(windows)]
     OfficeInstallReadiness,
     #[cfg(windows)]
     OfficeUpdateReply(serde_json::Value),
@@ -842,7 +844,10 @@ async fn handle(data: Data, stream: &mut Connection) {
             allow_err!(stream.send(&Data::OfficeUpdateReply(reply)).await);
         }
         #[cfg(windows)]
-        Data::OfficeUpdateRegister(_) | Data::OfficeUpdateReply(_) | Data::OfficeInstallReadiness => {}
+        Data::OfficeUpdateRegister(_)
+        | Data::OfficeUpdateReply(_)
+        | Data::OfficeUpdateRequest
+        | Data::OfficeInstallReadiness => {}
         #[cfg(windows)]
         Data::OfficeIdentityReset(request) => {
             let result = crate::office_identity::reset(request).await;

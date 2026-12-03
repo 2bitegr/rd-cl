@@ -69,6 +69,16 @@ class InstallReadinessReport {
         'installation_protected', 'service_running', 'service_automatic', 'runtime_idle', 'runtime_identity', 'runtime_installation'}
           .every((code) => checks.any((check) => check.code == code && check.status == 'ok'));
   bool get hasLocalBlockers => checks.any((c) => c.status == 'blocked');
+
+  bool get hasNewerTarget {
+    final installed = installedVersion?.split('.').map(int.parse).toList();
+    final target = targetVersion?.split('.').map(int.parse).toList();
+    if (installed == null || target == null) return false;
+    for (var i = 0; i < 3; i++) {
+      if (target[i] != installed[i]) return target[i] > installed[i];
+    }
+    return false;
+  }
 }
 
 typedef InstallReadinessRunner = Future<String> Function(List<String> arguments);
@@ -80,6 +90,16 @@ class InstallReadinessClient {
 
   Future<InstallReadinessReport> check(String target) async =>
       InstallReadinessReport.decode(await _runner(['--office-install-readiness', target]));
+
+  Future<InstallReadinessReport> checkInstalled() async =>
+      InstallReadinessReport.decode(await _runner(['--office-install-readiness']));
+
+  Future<void> requestUpdate() async {
+    final reply = jsonDecode(await _runner(['--office-update-request']));
+    if (reply is! Map || reply['schema'] != 1 || reply['requested'] != true) {
+      throw const FormatException('manual_request_unconfirmed');
+    }
+  }
 
   Future<void> repair(String action, String fingerprint) async {
     if (!{'start_service', 'automatic_service'}.contains(action) ||

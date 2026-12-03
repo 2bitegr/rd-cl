@@ -11,6 +11,7 @@ function Assert($condition,[string]$message){if(!$condition){throw $message};$sc
 # Inject synthetic providers; no real registry/service/network APIs are used.
 $script:markers=@{}
 $script:rename=$null
+$script:rename2=$null
 function Test-Path {param($LiteralPath,$ErrorAction)
     if($LiteralPath -like '*RebootPending'){return $script:markers.ContainsKey('cbs')}
     if($LiteralPath -like '*RebootRequired'){return $script:markers.ContainsKey('wu')}
@@ -18,8 +19,10 @@ function Test-Path {param($LiteralPath,$ErrorAction)
 }
 function Get-ItemProperty {param($LiteralPath,$ErrorAction)
     if($LiteralPath -notlike '*Session Manager'){throw 'unexpected_registry'}
-    if($null -eq $script:rename){return [pscustomobject]@{Other='synthetic'}}
-    return [pscustomobject]@{PendingFileRenameOperations=$script:rename}
+    $values = @{Other='synthetic'}
+    if ($null -ne $script:rename) { $values.PendingFileRenameOperations = $script:rename }
+    if ($null -ne $script:rename2) { $values.PendingFileRenameOperations2 = $script:rename2 }
+    return [pscustomobject]$values
 }
 $aclRoot=Join-Path ([IO.Path]::GetTempPath()) ('rdcl-readiness-acl-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $aclRoot
@@ -65,8 +68,46 @@ Assert (@(Get-OfficeRebootReasons) -contains 'windows_servicing_restart') 'CBS c
 $script:markers.Clear();$script:markers.wu=$true
 Assert (@(Get-OfficeRebootReasons) -contains 'windows_update_restart') 'WU cause'
 $script:markers.Clear();$script:rename=[string[]]@('')
-Assert (@(Get-OfficeRebootReasons) -contains 'pending_file_operations') 'empty value must match installed worker presence check'
-$script:rename=@('*1\??\C:\Windows\System32\gamingservicesproxy_17.dll.0','')
+Assert (@(Get-OfficeRebootReasons).Count -eq 0) 'empty registry value does not block'
+$script:rename=[string[]]@()
+Assert (@(Get-OfficeRebootReasons).Count -eq 0) 'empty registry array does not block'
+
+$env:SystemDrive='C:'
+$cache='C:\Users\Synthetic\AppData\Local\Google\Chrome\User Data\Default\Cache\Cache_Data\f_000004'
+$script:cacheAttributes = [IO.FileAttributes]::Directory
+function Get-Item {param($LiteralPath,[switch]$Force,$ErrorAction)
+    if ($LiteralPath -ine $cache) { throw 'unrecognised_synthetic_cache' }
+    return [pscustomobject]@{
+        PSIsContainer=$false; FullName=$cache; Attributes=[IO.FileAttributes]::Archive
+        Directory=[pscustomobject]@{PSIsContainer=$true;Attributes=$script:cacheAttributes;Parent=$null}
+    }
+}
+$delete = [string[]]@(('\??\' + $cache),'')
+$script:rename = $delete
+Assert (@(Get-OfficeRebootReasons).Count -eq 0) 'recognised cache-only deletion does not block'
+$script:markers.wu=$true
+Assert ((@(Get-OfficeRebootReasons) -join ',') -eq 'windows_update_restart') 'Windows Update still blocks when the file operation is safe'
+$script:markers.Clear()
+$script:cacheAttributes = [IO.FileAttributes]::ReparsePoint
+Assert (@(Get-OfficeRebootReasons) -contains 'pending_file_operations') 'cache redirected through a reparse point blocks'
+$script:cacheAttributes = [IO.FileAttributes]::Directory
+foreach ($operations in @(
+    @{Value=[string[]]@($cache)},
+    @{Value=[string[]]@($cache,'!C:\Windows\System32\replacement.dll')},
+    @{Value=[string[]]@($cache,'','\??\C:\Program Files\Exantas Support\Exantas Support.exe','')},
+    @{Value=[string[]]@('C:\Windows\System32\spool\V4Dirs\94766af2.BUD','')},
+    @{Value=''},
+    @{Value=[string[]]@('\\server\cache\f_000004','')},
+    @{Value=[string[]]@('C:\Users\Synthetic\AppData\Local\Google\Chrome\User Data\..\Cache\Cache_Data\f_000004','')}
+)) {
+    $script:rename=$operations.Value
+    Assert (@(Get-OfficeRebootReasons) -contains 'pending_file_operations') 'rename, mixed, unrecognised or malformed operation blocks'
+}
+$script:rename=$delete
+$script:rename2=[string[]]@('C:\ProgramData\ExantasRdclUpdates\worker.ps1','')
+Assert (@(Get-OfficeRebootReasons) -contains 'pending_file_operations') 'secondary queue still blocks'
+$script:rename2=$null
+$script:rename=[string[]]@('*1\??\C:\Windows\System32\gamingservicesproxy_17.dll.0','')
 Assert (@(Get-OfficeRebootReasons) -contains 'pending_file_operations') 'Maria regression'
 $report=Get-OfficeInstallReadiness $config
 Assert ($report.schema -eq 1) 'report schema'
@@ -151,4 +192,32 @@ Assert ($null -eq $report.repair_fingerprint) 'unknown mode cannot offer repairs
 Assert (Test-UpdateTolerableCoreProcess '"C:\Program Files\Exantas Support\Exantas Support.exe" --office-install-check') 'completion main window must not permanently block updates'
 Assert (!(Test-UpdateTolerableCoreProcess '"C:\Program Files\Exantas Support\Exantas Support.exe" --office-install-check --connect 123456789')) 'completion flag cannot exempt a connection'
 Assert (!(Test-UpdateTolerableCoreProcess '"C:\Program Files\Exantas Support\Exantas Support.exe" --office-install-repair start_service')) 'repair process remains blocking'
+
+$script:machine=@{peer_id='123456789'}
+$script:CorePath='C:\Program Files\Exantas Support\Exantas Support.exe'
+$script:ServiceName='Exantas Support'
+$script:service.PathName='"C:\Program Files\Exantas Support\Exantas Support.exe" --service'
+$script:service.State='Running'
+function Invoke-UpdateCore($Operation) {
+    if ($Operation -ne '--office-update-probe') { throw 'unexpected_core_operation' }
+    return @{idle=$true;install_mode='exe';version='3.2.18';peer_id='123456789'}
+}
+function Get-CimInstance {param($ClassName,$Filter,$ErrorAction)
+    if ($ClassName -eq 'Win32_Process') { return }
+    if ($ClassName -eq 'Win32_Service') { return $script:service }
+    throw 'unexpected_cim'
+}
+$script:rename=$delete
+$worker=Get-UpdateReport
+Assert (!$worker.pending_reboot -and $worker.result_code -eq 'none' -and $worker.idle -and $worker.service_running) 'worker is eligible with confirmed independent cache deletion'
+$script:rename=[string[]]@('C:\Windows\System32\example.dll','')
+$worker=Get-UpdateReport
+Assert ($worker.pending_reboot -and $worker.result_code -eq 'pending_file_operations') 'worker reports specific file blocker'
+$script:markers.cbs=$true
+$worker=Get-UpdateReport
+Assert ($worker.pending_reboot -and $worker.result_code -eq 'windows_servicing_restart') 'worker reports servicing blocker before file blocker'
+function Get-ItemProperty { throw 'synthetic_registry_access_denied' }
+$worker=Get-UpdateReport
+Assert ($worker.pending_reboot -and $worker.result_code -eq 'restart_unconfirmed') 'unreadable registry remains blocked'
+
 Write-Output "PASS: $script:count readiness assertions; synthetic providers; no registry/service/network mutations"

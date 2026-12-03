@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/desktop/widgets/exantas_update_settings.dart';
 import 'package:flutter_hbb/desktop/widgets/install_readiness.dart';
 import 'package:flutter_hbb/models/exantas_install_readiness.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +19,56 @@ Map<String, dynamic> evidence({String service = 'service_running', String office
 };
 
 void main() {
+  testWidgets('manual installation requires fresh eligibility and sends a local request', (tester) async {
+    final calls = <List<String>>[];
+    final ready = evidence();
+    ready['office']['target_version'] = '3.2.18';
+    final refresh = Completer<String>();
+    var checks = 0;
+    final client = InstallReadinessClient(runner: (args) async {
+      calls.add(args);
+      if (args.first == '--office-update-request') {
+        return '{"schema":1,"requested":true}';
+      }
+      if (++checks == 1) return jsonEncode(ready);
+      return refresh.future;
+    });
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: ExantasUpdateSettings(installed: true, client: client))));
+    final check = find.text('Έλεγχος για ενημερώσεις');
+    final install = find.widgetWithText(FilledButton, 'Εγκατάσταση ενημέρωσης');
+    expect(install, findsNothing);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(install).onPressed, isNotNull);
+    await tester.tap(install);
+    await tester.pumpAndSettle();
+    expect(calls, [
+      ['--office-install-readiness'],
+      ['--office-update-request'],
+    ]);
+    expect(find.textContaining('Η υπηρεσία έλαβε το αίτημα'), findsOneWidget);
+    expect(tester.widget<FilledButton>(install).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 12));
+    expect(calls.last, ['--office-install-readiness']);
+    expect(find.textContaining('Έκδοση στο Office · 3.2.18'), findsOneWidget);
+    final waiting = evidence(office: 'waiting');
+    waiting['office']['target_version'] = '3.2.18';
+    refresh.complete(jsonEncode(waiting));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(install).onPressed, isNull);
+    expect(find.textContaining('παρακολούθησης πιλότου'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('manual installation only considers versions newer than the running version', () {
+    final raw = evidence();
+    for (final (target, newer) in [('3.2.9', false), ('3.2.11', false), ('3.2.100', true)]) {
+      raw['office']['target_version'] = target;
+      expect(InstallReadinessReport.decode(jsonEncode(raw)).hasNewerTarget, newer);
+    }
+  });
+
   test('ready requires all local proofs, live Office confirmation and versions', () {
     expect(InstallReadinessReport.decode(jsonEncode(evidence())).ready, isTrue);
     for (final code in ['windows_x64', 'exe_installation', 'minimum_space', 'restart_clear',
